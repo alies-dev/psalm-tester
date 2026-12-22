@@ -342,15 +342,21 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   left out.
 
   Two conversions take evidence from Psalm (`--psalm=PATH` picks the binary). Fixtures with an issue `on line %d` or a
-  `@psalm-check-type` tag first run the way 0.4 ran them; one that does not pass there is left out. An issue
-  `on line %d` gets the line of the issue that run matched to it. Each `@psalm-check-type-exact $x = T` and
-  `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);` where Psalm checked the tag (after the
-  statement the docblock belongs to; at the docblock before a `return`, a `throw` or the end of a block), without
-  moving a line. Then the new suite runs, and a converted fixture stays only if every call it got passes there, as
-  its tag did. Plain `@psalm-check-type` only checks containment, so it often fails that test and is listed. Tags on
-  declarations (ignored by Psalm), in docblocks with other content, on expressions `assertType()` cannot take, or
-  that the original expects to fail are listed as well. Run `migrate` in an environment where that suite can run
-  (`COMPOSER` and the like).
+  `@psalm-check-type` tag first run the way 0.4 ran them; one that does not pass there, or whose run reports another
+  number of issues than it expects (a `%a` or `%A` absorbed some), is left out. An issue `on line %d` gets the line of
+  the one issue of that run with its type and a matching message; none or several, and the fixture is left out. Each
+  `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);`
+  where Psalm checks the tag (after the statement the docblock belongs to, a function declaration included; at the
+  docblock before a `return` or `throw` and at the end of a block), without moving a line. Migrate then runs the new
+  suite as written and again with the converted fixtures, until no more fixtures go: a converted fixture stays only
+  if every call it got passes, as its tag did, and it gets no issue and misses no expected one the unconverted
+  fixture did not; a fixture that gets worse once others went (it used their declarations) goes too. A run that
+  leaves the suite unchecked converts nothing. Plain `@psalm-check-type` only checks containment, so it often fails
+  that test and is listed. Also listed: tags on class members (ignored by Psalm) or on expressions, docblocks with
+  other content, tags in a control structure body without braces, before a `return` or `throw` whose expression
+  assigns or calls, on a fetch `assertType()` cannot take, or that the original expects to fail. The results depend
+  on where the suite runs: run `migrate` in an environment where that suite can run (`COMPOSER`, the application's
+  bootstrap and the like).
 
 ### Exit codes
 

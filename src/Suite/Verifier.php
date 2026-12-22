@@ -188,9 +188,11 @@ final readonly class Verifier
 
         $matched = self::match($markers, $issues);
         $unmatched = [];
+        $missing = [];
 
         foreach ($markers as $i => $marker) {
             if (!isset($matched['markers'][$i])) {
+                $missing[] = ['line' => $marker['line'], 'type' => $marker['type'], 'text' => $marker['text']];
                 $failures[] = \sprintf(
                     '%s: expected %s%s, Psalm reported none here%s.',
                     $at($marker['line']),
@@ -217,7 +219,7 @@ final readonly class Verifier
             }
         }
 
-        return new FileResult($file, $support, $index, $unchecked, $failures, $notes, $unmatched);
+        return new FileResult($file, $support, $index, $unchecked, $failures, $notes, $unmatched, $missing);
     }
 
     /**

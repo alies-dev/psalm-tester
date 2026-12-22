@@ -110,6 +110,80 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
     }
 
+    /**
+     * Each fixture is flagged with its reason; the rest of the batch still migrates.
+     */
+    public function testWhatMigrateCannotProveIsLeftOutWithItsReason(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        $phpts = [
+            // `on line %d`: two issues match each expectation, on two lines and on one
+            'TwoLines' => "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden() must not be called\n",
+            'OneLine' => "--FILE--\n<?php\n\$_ = example_forbidden(); \$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden() must not be called\n",
+            'Absorbing' => "--FILE--\n<?php\n\$_ = example_forbidden(); \$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called%A\n",
+            'Malformed' => "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: %r[%r\n",
+            // the call reads \$x where the tag did not: PossiblyUndefinedVariable
+            'TryCatch' => "--FILE--\n<?php\ntry {\n    \$x = example_answer();\n    echo 'a';\n} catch (\\Exception \$e) {\n    /** @psalm-check-type-exact \$x = 42 */\n    echo 'c';\n}\n--EXPECT--\n",
+            'Unbraced' => "--FILE--\n<?php\n\$x = example_answer();\nif (\\rand(0, 1) === 1)\n    /** @psalm-check-type-exact \$x = 42 */\n    echo 'a';\n--EXPECT--\n",
+            'ReturnCall' => "--FILE--\n<?php\nfunction f(): int\n{\n    echo 'f';\n    \$x = example_answer();\n    /** @psalm-check-type-exact \$x = 42 */\n    return \$x + example_answer();\n}\n--EXPECT--\n",
+            'OnExpression' => "--FILE--\n<?php\n\$x = example_answer();\n\$y = /** @psalm-check-type-exact \$x = 42 */ \$x;\n--EXPECT--\n",
+            'BackslashKey' => "--FILE--\n<?php\n\$a = [];\n\$a['a\\\\b'] = 1;\n/** @psalm-check-type-exact \$a['a\\b'] = 1 */\n--EXPECT--\n",
+            // Psalm checks a tag on a function declaration after it, in the enclosing scope
+            'OnFunction' => "--FILE--\n<?php\n\$x = example_answer();\n/** @psalm-check-type-exact \$x = 42 */\nfunction g(): void { echo 'g'; }\n--EXPECT--\n",
+        ];
+
+        foreach ($phpts as $name => $phpt) {
+            \file_put_contents($dir . '/phpt/' . $name . '.phpt', $phpt);
+        }
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\nConverted @psalm-check-type into assertType() in 1 of them.", $out);
+        self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (2):\n  OneLine.phpt\n  TwoLines.phpt", $out);
+        self::assertStringContainsString("Not migrated, the original run reports another number of issues than the expectation has lines (a %a or %A absorbs some), so not every issue can get a marker (1):\n  Absorbing.phpt", $out);
+        self::assertStringContainsString("Not migrated, the --EXPECTF-- pattern is malformed: ", $out);
+        self::assertStringContainsString("Not migrated, converted @psalm-check-type: the converted fixture gets an issue the unconverted one does not (1):\n  TryCatch.phpt", $out);
+        self::assertStringContainsString("Not migrated, @psalm-check-type in a control structure body without braces, where a second statement changes the control flow (1):\n  Unbraced.phpt", $out);
+        self::assertStringContainsString("Not migrated, @psalm-check-type before a return or throw whose expression can change it (an assignment, increment or call) (1):\n  ReturnCall.phpt", $out);
+        self::assertStringContainsString("Not migrated, @psalm-check-type on an expression, a parameter or another node that is not a statement (1):\n  OnExpression.phpt", $out);
+        self::assertStringContainsString("Not migrated, @psalm-check-type of \$a['a\\b'], which is not a variable or a fetch assertType() can take (1):\n  BackslashKey.phpt", $out);
+        self::assertStringContainsString("function g(): void { echo 'g'; } \\Psalm\\Testing\\assertType('42', \$x);", (string) \file_get_contents($dir . '/suite/fixtures/OnFunction.php'));
+        self::assertSame(['OnFunction.php'], \array_values(\array_diff((array) \scandir($dir . '/suite/fixtures'), ['.', '..'])));
+    }
+
+    public function testAFixtureThatUsedADeclarationOfARemovedOneGoesToo(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        // A's non-exact tag fails as assertType(), so A goes; B then has no Answers class
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\nfinal class Answers { public const N = 42; }\n\$a = example_answer();\n/** @psalm-check-type \$a = int */\n--EXPECT--\n");
+        \file_put_contents($dir . '/phpt/B.phpt', "--FILE--\n<?php\n\$b = Answers::N;\n/** @psalm-check-type-exact \$b = 42 */\n--EXPECT--\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 0 fixtures into 0 suites: \nConverted @psalm-check-type into assertType() in 0 of them.", $out);
+        self::assertStringContainsString("Not migrated, non-exact @psalm-check-type: the strict assertType() gives another verdict (1):\n  A.phpt", $out);
+        self::assertStringContainsString("Not migrated, converted @psalm-check-type-exact: assertType() gives another verdict in the suite run (1):\n  B.phpt", $out);
+        self::assertDirectoryDoesNotExist($dir . '/suite');
+    }
+
+    public function testAnUncheckedVerificationRunConvertsNothing(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/plain.xml', \sprintf('<?xml version="1.0"?><psalm errorLevel="1" findUnusedCode="false"><projectFiles><directory name="phpt"/></projectFiles><stubs><file name="%s/support/functions.php"/></stubs></psalm>', self::EXAMPLE));
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n\$a = example_answer();\n/** @psalm-check-type-exact \$a = int */\n--EXPECT--\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/plain.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Not migrated, converted @psalm-check-type could not be verified: the verification run left the suite unchecked: psalm.xml lists no <pluginClass>, so no plugin is under test. (1):\n  A.phpt", $out);
+        self::assertFileDoesNotExist($dir . '/suite/fixtures/A.php');
+    }
+
     public function testAConfigWithoutANamespaceGivesARunnableSuite(): void
     {
         $dir = $this->scratchDir();
