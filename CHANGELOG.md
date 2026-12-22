@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Upgrade steps between versions are in
 [UPGRADING.md](UPGRADING.md).
 
+## [Unreleased]
+
+### Added
+
+- `vendor/bin/psalm-tester` with `run`, `bless` and `migrate`: suites of plain PHP fixtures (`tests/psalm/<suite>/`)
+  analysed in place by one Psalm process per suite, with `// error:` markers and `Psalm\Testing\assertType()`.
+  Exit code 0 when everything passes, 2 for a mismatch, 255 when anything was not checked. See
+  [1.0 suites](README.md#10-suites).
+- A polyfill Psalm plugin, loaded with `--plugin`, that reports the analysed files, the registered plugins and what
+  each `assertType()` saw, on Psalm 6.10 and 7.
+
+### Changed
+
+- `ext-dom` and `ext-tokenizer` are now required. The `.phpt` API of 0.4 is unchanged.
+
 ## [0.4.0] (2026-09-30)
 
 ### Added
@@ -62,6 +77,7 @@ All notable changes to this project are documented here. The format follows
 - `vimeo/psalm` (`^6.10 || ^7.0.0-beta16`) and `composer-runtime-api` (`^2`) are now required dependencies.
 - Updated dependencies.
 
+[Unreleased]: https://github.com/alies-dev/psalm-tester/compare/0.4.0...HEAD
 [0.4.0]: https://github.com/alies-dev/psalm-tester/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/alies-dev/psalm-tester/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/alies-dev/psalm-tester/releases/tag/0.2.0

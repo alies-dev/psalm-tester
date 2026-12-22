@@ -12,6 +12,9 @@ without hand-writing a PHPUnit test and a Psalm invocation per case.
 
 Changes: [CHANGELOG.md](CHANGELOG.md). Upgrading from 0.3: [UPGRADING.md](UPGRADING.md).
 
+New in 1.0: suites of plain PHP fixtures checked by `vendor/bin/psalm-tester`, see [1.0 suites](#10-suites). The
+`.phpt` test case below keeps working unchanged.
+
 ## Quick start
 
 ```shell
@@ -237,3 +240,97 @@ to PHPUnit. `Phpt::fromFile()` loads a fixture.
   run, so a plugin writing there must handle concurrent writers.
 - A run that crashes, exits with a status other than 0 or 2, prints something other than Psalm's JSON issue list,
   reports issues in other files, or times out gives `Outcome::Error` to each of its tests. It never passes.
+
+## 1.0 suites
+
+`vendor/bin/psalm-tester` checks a Psalm plugin against suites of plain PHP fixtures, on Psalm 6.10 and 7. Psalm
+analyses each suite once, in place and as a project, with a polyfill plugin that reports which files it analysed and
+what each `assertType()` saw. Nothing passes without that report.
+
+### Layout
+
+```text
+tests/psalm/default/psalm.xml        # loads the plugin under test, its stubs and the autoloader
+tests/psalm/default/fixtures/**.php  # one test per file
+tests/psalm/default/support/**.php   # optional shared declarations; an unexpected error there fails the suite
+```
+
+```xml
+<?xml version="1.0"?>
+<psalm errorLevel="1" findUnusedCode="false" xmlns="https://getpsalm.org/schema/config">
+    <plugins>
+        <pluginClass class="Acme\PsalmPlugin\Plugin"/>
+    </plugins>
+    <projectFiles>
+        <directory name="fixtures"/>
+        <directory name="support"/>
+    </projectFiles>
+</psalm>
+```
+
+The plugin under test must be a `<pluginClass>` of the suite. The fixtures of a suite share one analysis, so
+clashing declarations or other options go to another suite (`tests/psalm/php82/`, for example).
+
+### Expectations
+
+```php
+<?php // tests/psalm/default/fixtures/Count.php
+
+use function Psalm\Testing\assertType;
+
+assertType('int<0, max>', acme_count([1, 2]));
+acme_forbidden(); // error: AcmeForbiddenCall "must not be called"
+
+// error: InvalidArgument
+acme_count('x');
+```
+
+- `// error: IssueType` or `// error: IssueType "text"` (`#` works too). A trailing marker applies to its own line;
+  a marker on a line of its own applies to the next line of code, and stacked markers all apply to that line. The
+  text, when given, is a substring of the message. Each marker takes one distinct issue of any severity. A plugin's
+  issue types are accepted as written, so a misspelt one shows up as a marker nothing matched.
+- Any other error in the run fails the suite, in fixtures, in `support/` or anywhere else. Unexpected infos are
+  shown and do not fail.
+- `assertType('T', $value)` passes when the type of `$value` and `T` contain each other and print the same. `T` is
+  read in the scope of the call: namespace, `use` imports, `self`, `parent` and template types (`@psalm-type`
+  aliases are not resolved). It never changes the inferred type, and Psalm knows the function only through the
+  polyfill. An `assertType()` that Psalm never analyses, in unreachable code for example, leaves its fixture
+  unchecked.
+- A fixture without markers or assertions is a valid "no issues" test. A suite still needs one fixture with a marker
+  or an `assertType()`, its positive control: without it, a rule that stopped running would pass.
+
+### Commands
+
+```shell
+vendor/bin/psalm-tester run                                         # every tests/psalm/*/psalm.xml
+vendor/bin/psalm-tester run tests/psalm/default/fixtures/Count.php  # analyses the suite, prints one fixture
+vendor/bin/psalm-tester bless tests/psalm/default/fixtures/Count.php
+vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt tests/psalm/default
+```
+
+- `run [PATH ...]`: a path is a suite directory, its `psalm.xml`, a fixture or a directory inside `fixtures/`. The
+  whole suite is always analysed and decides the exit code; a fixture or directory only narrows which fixtures are
+  printed, and failures elsewhere are counted in one line. `--psalm=PATH` picks the Psalm binary (default:
+  `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every fixture.
+- `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the one issue on
+  that line no other marker takes, prints the diff, writes the files and reruns the suite. It writes nothing when
+  `CI` is set, when any fixture of the suite is unchecked, when a placeholder was never analysed or its type cannot
+  be written in that scope, or when a `// error: ?` line has no candidate issue or several.
+- `migrate PHPT_DIR SUITE_DIR`: turns each `.phpt` file into a fixture: `--FILE--` becomes the code and each
+  `IssueType on line N: message` a marker on line N (for `--EXPECTF--`, with the longest literal part of the
+  message). `--config` names the `psalm.xml` the tests ran with (default: the one bundled with 0.4); fixtures whose
+  `--ARGS--` name another config go to `SUITE_DIR-<config name>`. The suite's `psalm.xml` is that config with paths
+  rebased, `projectFiles` set to `fixtures/` and `findUnusedCode` off unless the config sets it. Fixtures with
+  `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other `--ARGS--`, an issue `on line %d` or output that is not an issue
+  line are listed and left out.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every fixture and the suite pass. |
+| 2 | A mismatch: a wrong type, a missing or unexpected error, a malformed marker, a placeholder. |
+| 255 | Something was not checked: a fixture Psalm did not analyse (`ignoreFiles`, a crash), an `assertType()` it never analysed, no receipt from the polyfill, the plugin under test not registered, no positive control. Known mismatches are still printed. |
+| 1 | A usage error, or bless refused. |
+
+With several suites, 255 wins over 2, and 2 over 0.
