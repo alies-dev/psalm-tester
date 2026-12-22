@@ -58,7 +58,7 @@ final class VerifyPlugin implements
     AfterAnalysisInterface
 {
     public const VERSION = '1.0';
-    public const SCHEMA = 2;
+    public const SCHEMA = 3;
     public const RECEIPT_ENV = 'PSALM_TESTER_RECEIPT';
     public const NONCE_ENV = 'PSALM_TESTER_NONCE';
     public const PLACEHOLDER = '?';
@@ -72,6 +72,12 @@ final class VerifyPlugin implements
 
     /** @var array<string, true> files with witnesses still in Psalm's issue buffer */
     private static array $carried = [];
+
+    /** @var array<string, array<int, true>> calls analysed in a recording pass, by file and offset */
+    private static array $recorded = [];
+
+    /** @var array<string, array<int, true>> calls whose recorded witness Psalm kept */
+    private static array $arrived = [];
 
     /**
      * @return list<lowercase-string>
@@ -156,6 +162,7 @@ final class VerifyPlugin implements
             }
 
             self::$carried[$file] = true;
+            self::$recorded[$file][$call->getStartFilePos()] = true;
             // Records the carrier in the current pass, like any issue Psalm finds there.
             IssueBuffer::isSuppressed(new PsalmTesterWitness(
                 \json_encode(['offset' => $call->getStartFilePos()] + $witness, \JSON_THROW_ON_ERROR | \JSON_INVALID_UTF8_SUBSTITUTE),
@@ -191,6 +198,7 @@ final class VerifyPlugin implements
                 $offset = $witness['offset'];
                 unset($witness['offset']);
                 self::$witnesses[$carried][$offset][] = $witness;
+                self::$arrived[$carried][$offset] = true;
                 IssueBuffer::remove($carried, self::CARRIER, $issue->from);
             }
         }
@@ -224,8 +232,31 @@ final class VerifyPlugin implements
             'completed' => \array_keys(self::$completed),
             'witnesses' => self::$witnesses,
             'held' => self::heldBack(),
+            'unconfirmed' => self::unconfirmed(),
             'policy' => self::policy($config, $event->getCodebase()),
         ], \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    /**
+     * Calls analysed in a recording pass whose witness from such a pass never came back: Psalm dropped it
+     * (reportInfo off, a handler for the carrier) or discarded every recorded pass, so a witness taken
+     * outside a recording (a do while body analysed once more) cannot stand for them.
+     *
+     * @return array<string, list<int>>
+     */
+    private static function unconfirmed(): array
+    {
+        $unconfirmed = [];
+
+        foreach (self::$recorded as $file => $offsets) {
+            $missing = \array_keys(\array_diff_key($offsets, self::$arrived[$file] ?? []));
+
+            if ($missing !== []) {
+                $unconfirmed[$file] = $missing;
+            }
+        }
+
+        return $unconfirmed;
     }
 
     /**

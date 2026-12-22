@@ -101,6 +101,12 @@ final readonly class PolyfillProducer implements Producer
             $witnesses[IssueFormatter::fileKey($file)] = $byOffset;
         }
 
+        $unconfirmed = [];
+
+        foreach ($receipt['unconfirmed'] as $file => $offsets) {
+            $unconfirmed[IssueFormatter::fileKey($file)] = \array_fill_keys($offsets, true);
+        }
+
         foreach ($issues === null ? [] : $receipt['held'] as $held) {
             $issues[] = new ReportedIssue(IssueFormatter::fileKey($held['file']), $held['line'], $held['column'], $held['type'], $held['message'], $held['severity'] === 'error');
         }
@@ -118,7 +124,7 @@ final readonly class PolyfillProducer implements Producer
             $problems[] = "Psalm exited with code 2 without reporting an error.\n" . (\trim($stderr) === '' ? '(no stderr)' : \rtrim($stderr));
         }
 
-        return new Evidence($failure, $issues, $receipt['psalm'], $receipt['plugins'], $completed, $witnesses, $problems);
+        return new Evidence($failure, $issues, $receipt['psalm'], $receipt['plugins'], $completed, $witnesses, $problems, $unconfirmed);
     }
 
     /**
@@ -126,7 +132,7 @@ final readonly class PolyfillProducer implements Producer
      * never stands in for evidence.
      *
      * @param array<array-key, mixed> $data
-     * @return array{psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>, held: list<array{file: string, line: int, column: int, type: string, message: string, severity: string}>, policy: list<string>}|string
+     * @return array{psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>, held: list<array{file: string, line: int, column: int, type: string, message: string, severity: string}>, policy: list<string>, unconfirmed: array<string, list<int>>}|string
      */
     private static function validate(array $data): array|string
     {
@@ -175,7 +181,19 @@ final readonly class PolyfillProducer implements Producer
             }
         }
 
-        /** @var array{psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>, held: list<array{file: string, line: int, column: int, type: string, message: string, severity: string}>, policy: list<string>} */
+        $unconfirmed = $data['unconfirmed'] ?? null;
+
+        if (!\is_array($unconfirmed)) {
+            return 'unconfirmed is missing';
+        }
+
+        foreach ($unconfirmed as $file => $offsets) {
+            if (!\is_string($file) || !\is_array($offsets) || !\array_is_list($offsets) || \array_filter($offsets, static fn(mixed $offset): bool => \is_int($offset) && $offset >= 0) !== $offsets) {
+                return 'unconfirmed is not a list of source offsets by file';
+            }
+        }
+
+        /** @var array{psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>, held: list<array{file: string, line: int, column: int, type: string, message: string, severity: string}>, policy: list<string>, unconfirmed: array<string, list<int>>} */
         return $data;
     }
 

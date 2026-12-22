@@ -141,7 +141,19 @@ final class RunTest extends SuiteTestCase
                 'fixtures/Loop.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\n/**\n * @psalm-pure\n * @param list<int> \$items\n */\nfunction last_item(array \$items): ?int\n{\n    \$last = null;\n\n    foreach (\$items as \$item) {\n        assertType('int|null', \$last);\n        \$last = \$item;\n    }\n\n    return \$last;\n}\n",
             ],
             255,
-            'Loop.php:14: assertType() left no witness; psalm.xml sets reportInfo="false"',
+            'Loop.php:14: assertType() was analysed in a pass Psalm records (a loop), but no witness from that pass came back; psalm.xml sets reportInfo="false"',
+        ];
+
+        yield 'a do while assertType with reportInfo="false"' => [
+            ['psalm.xml' => \str_replace('<psalm', '<psalm reportInfo="false"', self::config()), 'fixtures/DoWhile.php' => \sprintf(self::DO_WHILE, 'null')],
+            255,
+            'DoWhile.php:11: assertType() was analysed in a pass Psalm records (a loop), but no witness from that pass came back; psalm.xml sets reportInfo="false"',
+        ];
+
+        yield 'a do while assertType with infos reported' => [
+            ['fixtures/DoWhile.php' => \sprintf(self::DO_WHILE, 'null')],
+            2,
+            'DoWhile.php:11: assertType() was analysed 2 times with different results: actual null, actual int|null.',
         ];
 
         yield 'a misspelt plugin issue type' => [

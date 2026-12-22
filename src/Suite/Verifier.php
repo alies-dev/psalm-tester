@@ -129,6 +129,16 @@ final readonly class Verifier
 
         if ($evidence->failure === null && isset($evidence->completed[$file])) {
             foreach ($index->sites as $site) {
+                if (isset($evidence->unconfirmed[$file][$site['offset']])) {
+                    $unchecked[] = \sprintf(
+                        '%s: assertType() was analysed in a pass Psalm records (a loop), but no witness from that pass came back%s.',
+                        $at($site['line']),
+                        $reportsInfo ? '' : '; psalm.xml sets reportInfo="false", which drops it: remove it',
+                    );
+
+                    continue;
+                }
+
                 $this->checkSite($site, $evidence->witnesses[$file][$site['offset']] ?? [], $at, $reportsInfo, $unchecked, $failures);
             }
         }

@@ -16,6 +16,9 @@ abstract class SuiteTestCase extends TestCase
     protected const ROOT = __DIR__ . '/../..';
     protected const EXAMPLE = self::ROOT . '/tests/Fixtures/Suites/example';
 
+    /** A do while body: Psalm analyses it once directly and again in a recorded loop pass. */
+    protected const DO_WHILE = "<?php\n\nuse function Psalm\\Testing\\assertType;\n\n/** @psalm-pure */\nfunction do_last(int \$item, bool \$again): int\n{\n    \$last = null;\n\n    do {\n        assertType('%s', \$last);\n        \$last = \$item;\n    } while (\$again);\n\n    return \$last;\n}\n";
+
     /** @var list<string> */
     private array $scratchDirs = [];
 

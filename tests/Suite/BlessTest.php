@@ -121,4 +121,19 @@ final class BlessTest extends SuiteTestCase
         self::assertStringContainsString('Bless.php:5: the witnessed type is not concrete in this scope', $err);
         self::assertSame($contents, \file_get_contents($fixture));
     }
+
+    public function testBlessRefusesAPlaceholderWhoseRecordedWitnessWasDropped(): void
+    {
+        $contents = \sprintf(self::DO_WHILE, '?');
+        $suite = $this->exampleCopy([
+            'psalm.xml' => \str_replace('<psalm', '<psalm reportInfo="false"', (string) \file_get_contents(self::EXAMPLE . '/psalm.xml')),
+            'fixtures/DoWhile.php' => $contents,
+        ]);
+
+        [$exitCode, , $err] = self::cli(['bless', $suite . '/fixtures/DoWhile.php']);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('is incomplete', $err);
+        self::assertSame($contents, \file_get_contents($suite . '/fixtures/DoWhile.php'));
+    }
 }
