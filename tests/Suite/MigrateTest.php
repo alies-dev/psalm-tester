@@ -143,7 +143,8 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\nConverted @psalm-check-type into assertType() in 1 of them.", $out);
         self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (2):\n  OneLine.phpt\n  TwoLines.phpt", $out);
         self::assertStringContainsString("Not migrated, the original run reports another number of issues than the expectation has lines (a %a or %A absorbs some), so not every issue can get a marker (1):\n  Absorbing.phpt", $out);
-        self::assertStringContainsString("Not migrated, the --EXPECTF-- pattern is malformed: ", $out);
+        // PHPUnit 12+ throws on the invalid regex, PHPUnit 11 only fails to match; either way the batch goes on
+        self::assertMatchesRegularExpression("/Not migrated, (the --EXPECTF-- pattern is malformed: .*|the original .phpt does not pass in 0.4 mode.*) \\(1\\):\n  Malformed.phpt\n/", $out);
         self::assertStringContainsString("Not migrated, converted @psalm-check-type: the converted fixture gets an issue the unconverted one does not (1):\n  TryCatch.phpt", $out);
         self::assertStringContainsString("Not migrated, @psalm-check-type in a control structure body without braces, where a second statement changes the control flow (1):\n  Unbraced.phpt", $out);
         self::assertStringContainsString("Not migrated, @psalm-check-type before a return or throw whose expression can change it (an assignment, increment or call) (1):\n  ReturnCall.phpt", $out);
