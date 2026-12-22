@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 use AliesDev\PsalmTester\ArgumentTokenizer;
+use AliesDev\PsalmTester\Issue;
+use AliesDev\PsalmTester\Outcome;
 use AliesDev\PsalmTester\Phpt;
 use AliesDev\PsalmTester\PhptParser;
 use AliesDev\PsalmTester\PsalmTester;
 use AliesDev\PsalmTester\Result;
+use PHPUnit\Exception as PHPUnitException;
 use PHPUnit\Framework\Constraint\StringMatchesFormatDescription;
 
 /**
@@ -225,7 +228,8 @@ final readonly class Migrate
         }
 
         $expected = [];
-        $run = \str_contains($code, CheckTypeConversion::TAG);
+        // Every --EXPECTF-- runs: a %a or %A can absorb issues, which only the issue count of a run shows.
+        $run = isset($sections['EXPECTF']) || CheckTypeConversion::hasTag($code);
 
         foreach (\explode("\n", $expectation) as $line) {
             if (\trim($line) === '') {
@@ -249,7 +253,7 @@ final readonly class Migrate
         if (isset($sections['EXPECTF'])) {
             try {
                 (new StringMatchesFormatDescription($expectation))->evaluate('', '', true);
-            } catch (\PHPUnit\Exception $e) {
+            } catch (PHPUnitException $e) {
                 throw new \DomainException('the --EXPECTF-- pattern is malformed: ' . $e->getMessage());
             }
         }
@@ -295,7 +299,7 @@ final readonly class Migrate
         $issues = [];
 
         if ($fixture['run']) {
-            if ($result === null || $result->outcome !== \AliesDev\PsalmTester\Outcome::Passed) {
+            if ($result === null || $result->outcome !== Outcome::Passed) {
                 throw new \DomainException($runFailure ?? 'the original .phpt does not pass in 0.4 mode, so nothing can be taken from its run');
             }
 
@@ -312,7 +316,7 @@ final readonly class Migrate
             $line = $expected['line'];
 
             if ($line === null) {
-                $candidates = \array_values(\array_filter($issues, static fn(\AliesDev\PsalmTester\Issue $issue): bool => $issue->type === $expected['type'] && self::matches($expected['message'], $issue->message)));
+                $candidates = \array_values(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $expected['type'] && self::matches($expected['message'], $issue->message)));
 
                 if (\count($candidates) !== 1) {
                     throw new \DomainException(\sprintf('an issue `on line %%d` that %s issue of the original run matches', $candidates === [] ? 'no' : 'more than one'));
@@ -328,7 +332,7 @@ final readonly class Migrate
         $converted = null;
         $checks = [];
 
-        if (\str_contains($code, CheckTypeConversion::TAG)) {
+        if (CheckTypeConversion::hasTag($code)) {
             foreach ($issues as $issue) {
                 if ($issue->type === 'CheckType') {
                     throw new \DomainException('a @psalm-check-type the original expects to fail, which assertType() would turn into a failing fixture');
@@ -336,7 +340,7 @@ final readonly class Migrate
             }
 
             [$converted, $checks] = CheckTypeConversion::convert($code);
-            $converted = self::placeMarkers($converted . "\n", $markers);
+            $converted = $checks === [] ? null : self::placeMarkers($converted . "\n", $markers);
         }
 
         return ['code' => self::placeMarkers($code . "\n", $markers), 'converted' => $converted, 'checks' => $checks];
@@ -349,7 +353,7 @@ final readonly class Migrate
     {
         try {
             return (new StringMatchesFormatDescription($pattern))->evaluate($message, '', true) === true;
-        } catch (\PHPUnit\Exception $e) {
+        } catch (PHPUnitException $e) {
             throw new \DomainException('the --EXPECTF-- pattern is malformed: ' . $e->getMessage());
         }
     }
@@ -360,7 +364,8 @@ final readonly class Migrate
      * more fixtures go. A converted fixture stays if every call it got is witnessed `same` (its tag
      * passed in the original run) and it has no issue and misses no expected one beyond its baseline;
      * any fixture that gets worse than its baseline once others are gone (it used their declarations)
-     * goes too. A suite the runs leave unchecked converts nothing: its fixtures with tags go.
+     * goes too. A converted run the suite as a whole leaves unchecked converts nothing: the converted
+     * fixtures go and the rest runs again, unconverted. A baseline left unchecked converts nothing.
      *
      * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
      * @param array<string, true> $written every fixture migrate wrote into this suite
@@ -376,9 +381,29 @@ final readonly class Migrate
 
         $path = static fn(string $relative): string => $dir . '/fixtures/' . \substr($relative, 0, -5) . '.php';
         $removed = [];
+        /** @param array<string, mixed> $fixtures */
+        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped): void {
+            foreach (\array_keys($fixtures) as $relative) {
+                self::remove($path($relative), $dir);
+                $removed[$relative] = true;
+                $skipped[$reason][] = $relative;
+            }
+        };
 
         try {
-            $baseline = $this->verifySuite($dir, $psalm, false);
+            $baseline = $this->runSuite($dir, $psalm);
+            $failure = self::suiteFailure($baseline, false);
+
+            foreach ($baseline->files as $file) {
+                $failure ??= $file->verdict() === Verdict::Unchecked ? 'an unconverted fixture is unchecked: ' . ($file->unchecked[0] ?? '') : null;
+            }
+
+            if ($failure !== null) {
+                $drop($converted, 'converted @psalm-check-type could not be verified: the run of the unconverted suite left it unchecked: ' . $failure);
+
+                return $removed;
+            }
+
             $before = [];
 
             foreach (\array_keys($written) as $relative) {
@@ -392,72 +417,86 @@ final readonly class Migrate
             }
 
             $kept = $written;
+            $active = $converted;
 
-            do {
-                $result = $this->verifySuite($dir, $psalm, \array_intersect_key($converted, $kept) !== []);
+            while ($kept !== []) {
+                $result = $this->runSuite($dir, $psalm);
+                $failure = self::suiteFailure($result, $active !== []);
+
+                if ($failure !== null) {
+                    if ($active === []) {
+                        // fixtures went since the baseline and the rest cannot be shown to work without them
+                        $drop($kept, 'the fixture could not be verified once others went: ' . $failure);
+
+                        break;
+                    }
+
+                    $drop($active, 'converted @psalm-check-type could not be verified: the suite run left it unchecked: ' . $failure);
+                    $kept = \array_diff_key($kept, $active);
+                    $active = [];
+
+                    continue;
+                }
+
                 $round = [];
 
                 foreach (\array_keys($kept) as $relative) {
                     $file = $result->files[(string) \realpath($path($relative))] ?? null;
                     $reason = $file === null
                         ? 'the fixture was not part of the verification run'
-                        : self::rejection($file, $result->evidence, $converted[$relative]['checks'] ?? [], $before[$relative]);
+                        : self::rejection($file, $result->evidence, $active[$relative]['checks'] ?? [], $before[$relative]);
 
                     if ($reason !== null) {
                         $round[$relative] = $reason;
                     }
                 }
 
-                foreach ($round as $relative => $reason) {
-                    self::remove($path($relative), $dir);
-                    unset($kept[$relative]);
-                    $removed[$relative] = true;
-                    $skipped[$reason][] = $relative;
+                if ($round === []) {
+                    break;
                 }
-            } while ($round !== [] && $kept !== []);
-        } catch (\RuntimeException|\InvalidArgumentException $e) {
-            $reason = 'converted @psalm-check-type could not be verified: ' . $e->getMessage();
 
-            foreach (\array_keys(\array_diff_key($converted, $removed)) as $relative) {
-                self::remove($path($relative), $dir);
-                $removed[$relative] = true;
-                $skipped[$reason][] = $relative;
+                foreach ($round as $relative => $reason) {
+                    $drop([$relative => true], $reason);
+                    unset($kept[$relative], $active[$relative]);
+                }
             }
+        } catch (\RuntimeException|\InvalidArgumentException $e) {
+            $drop(\array_diff_key($converted, $removed), 'converted @psalm-check-type could not be verified: ' . $e->getMessage());
         }
 
         return $removed;
     }
 
     /**
-     * @param bool $complete whether the run must be complete; a run of fixtures without conversions
-     *                       only needs evidence for every file (it may lack a positive control)
-     * @throws \RuntimeException when the run leaves the suite unchecked
+     * @throws \RuntimeException
      * @throws \InvalidArgumentException
      */
-    private function verifySuite(string $dir, string $psalm, bool $complete): SuiteResult
+    private function runSuite(string $dir, string $psalm): SuiteResult
     {
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
-        $result = (new Verifier($this->cwd))->verify($suite, (new PolyfillProducer($psalm, $this->cwd))->produce($suite), $sources, []);
-        $fileUnchecked = $result->evidence->failure !== null;
 
-        foreach ($result->files as $file) {
-            $fileUnchecked = $fileUnchecked || $file->verdict() === Verdict::Unchecked;
+        return (new Verifier($this->cwd))->verify($suite, (new PolyfillProducer($psalm, $this->cwd))->produce($suite), $sources, []);
+    }
+
+    /**
+     * Why the run proves nothing about any fixture, or null: the evidence failed, or, when the run has
+     * conversions to prove, a suite-level problem left it unchecked. A fixture that is unchecked on its
+     * own is for rejection(). A run without conversions may lack a positive control.
+     */
+    private static function suiteFailure(SuiteResult $result, bool $converted): ?string
+    {
+        if ($result->evidence->failure !== null) {
+            return $result->evidence->failure;
         }
 
-        if ($complete ? !$result->isComplete() : $fileUnchecked) {
-            $reasons = [];
-
-            foreach ($result->problems as $problem) {
-                if ($problem['verdict'] === Verdict::Unchecked) {
-                    $reasons[] = $problem['message'];
-                }
+        foreach ($converted ? $result->problems : [] as $problem) {
+            if ($problem['verdict'] === Verdict::Unchecked) {
+                return $problem['message'];
             }
-
-            throw new \RuntimeException('the verification run left the suite unchecked' . ($reasons === [] ? ' (an unchecked fixture)' : ': ' . $reasons[0]));
         }
 
-        return $result;
+        return null;
     }
 
     /**
@@ -484,6 +523,10 @@ final readonly class Migrate
                     default => 'converted @psalm-check-type-exact: assertType() gives another verdict in the suite run',
                 };
             }
+        }
+
+        if ($file->verdict() === Verdict::Unchecked) {
+            return ($checks === [] ? 'the fixture is unchecked once the fixtures left out are gone: ' : 'converted @psalm-check-type: the fixture is unchecked in the suite run: ') . ($file->unchecked[0] ?? '');
         }
 
         foreach (self::problems($file) as $problem => $count) {

@@ -28,6 +28,24 @@ final class CheckTypeConversion
     public const TAG = '@psalm-check-type';
 
     /**
+     * Whether the code has a check-type docblock: a mention in a string or another comment is none.
+     */
+    public static function hasTag(string $code): bool
+    {
+        if (!\str_contains($code, self::TAG)) {
+            return false;
+        }
+
+        foreach (\PhpToken::tokenize($code) as $token) {
+            if ($token->id === \T_DOC_COMMENT && \str_contains($token->text, self::TAG)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @return array{string, list<Check>} the converted code and its checks, in the order of the calls
      * @throws \DomainException naming what cannot be converted
      */
@@ -82,9 +100,12 @@ final class CheckTypeConversion
 
             private function claim(Node\Stmt $node, ?Node $parent, Doc $comment): ?string
             {
+                // Psalm checks tags of the statements it analyses one by one, those of a statement list; not
+                // those of class members or of clauses such as else, elseif, case, catch and finally.
                 if ($node instanceof Node\Stmt\ClassLike || $node instanceof Node\Stmt\ClassMethod || $node instanceof Node\Stmt\Property
-                    || $node instanceof Node\Stmt\ClassConst || $node instanceof Node\Stmt\TraitUse || $parent instanceof Node\Stmt\ClassLike) {
-                    return '@psalm-check-type on a class member or declaration, where Psalm ignores it';
+                    || $node instanceof Node\Stmt\ClassConst || $node instanceof Node\Stmt\TraitUse || $parent instanceof Node\Stmt\ClassLike
+                    || ($parent !== null && !\in_array($node, (array) (\get_object_vars($parent)['stmts'] ?? []), true))) {
+                    return '@psalm-check-type on a class member or a clause (else, elseif, case, catch, finally), where Psalm ignores it';
                 }
 
                 if ($node instanceof Node\Stmt\Namespace_) {
@@ -177,7 +198,8 @@ final class CheckTypeConversion
                 $checks[] = $check;
             }
 
-            $edits[$offset] = [0, $calls];
+            // a docblock blanked right where the calls go: keep both, the calls first
+            $edits[$offset] = [$edits[$offset][0] ?? 0, $calls . ($edits[$offset][1] ?? '')];
         }
 
         \krsort($edits);
