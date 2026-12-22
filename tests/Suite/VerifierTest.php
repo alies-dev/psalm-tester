@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AliesDev\PsalmTester\Tests\Suite;
+
+use AliesDev\PsalmTester\Suite\Evidence;
+use AliesDev\PsalmTester\Suite\ReportedIssue;
+use AliesDev\PsalmTester\Suite\Suite;
+use AliesDev\PsalmTester\Suite\Verdict;
+use AliesDev\PsalmTester\Suite\Verifier;
+
+final class VerifierTest extends SuiteTestCase
+{
+    public function testEveryMarkerTakesADistinctIssueAndUnexpectedInfosDoNotFail(): void
+    {
+        $suite = $this->suite("<?php\n// error: InvalidArgument\n// error: InvalidArgument \"string\"\nfoo(1.0, 'a');\n");
+        $file = $suite->fixtures[0];
+
+        $result = (new Verifier($suite->directory))->verify($suite, $this->evidence($suite, [
+            new ReportedIssue($file, 4, 1, 'InvalidArgument', 'Argument 2 expects int, string given', true),
+            new ReportedIssue($file, 4, 5, 'InvalidArgument', 'Argument 1 expects int, float given', true),
+            new ReportedIssue($file, 4, 1, 'MixedAssignment', 'Unable to determine the type', false),
+        ]));
+
+        self::assertSame(Verdict::Pass, $result->verdict(), \implode("\n", $result->files[$file]->failures));
+        self::assertSame(['unexpected info (does not fail) fixtures/A.php:4 MixedAssignment: Unable to determine the type'], $result->files[$file]->notes);
+    }
+
+    public function testAnErrorOutsideTheSuitesFilesFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\nfoo(); // error: UndefinedFunction\n");
+
+        $result = (new Verifier($suite->directory))->verify($suite, $this->evidence($suite, [
+            new ReportedIssue($suite->fixtures[0], 2, 1, 'UndefinedFunction', 'Function foo does not exist', true),
+            new ReportedIssue($suite->config, 1, 1, 'ConfigIssue', 'Unknown attribute', true),
+        ]));
+
+        self::assertSame(Verdict::Fail, $result->verdict());
+        self::assertSame('Unexpected error outside the suite\'s files: psalm.xml:1 ConfigIssue: Unknown attribute', $result->problems[0]['message']);
+    }
+
+    public function testConflictingWitnessesFail(): void
+    {
+        $suite = $this->suite("<?php\nassertType('int', \$x);\n");
+        $file = $suite->fixtures[0];
+        $witness = ['expected' => 'int', 'verdict' => 'same', 'reason' => null, 'bless' => 'int', 'line' => 2];
+        $evidence = new Evidence(null, [], '', ['Example\Plugin'], [$file => true], [$file => [6 => [
+            ['actual' => 'int'] + $witness,
+            ['actual' => 'string', 'verdict' => 'different'] + $witness,
+        ]]]);
+
+        $result = (new Verifier($suite->directory))->verify($suite, $evidence);
+
+        self::assertSame(Verdict::Fail, $result->verdict());
+        self::assertSame(['fixtures/A.php:2: assertType() was analysed 2 times with different results: actual int, actual string.'], $result->files[$file]->failures);
+    }
+
+    private function suite(string $fixture): Suite
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/fixtures');
+        \file_put_contents($dir . '/psalm.xml', '<psalm><plugins><pluginClass class="Example\Plugin"/></plugins></psalm>');
+        \file_put_contents($dir . '/fixtures/A.php', $fixture);
+
+        return Suite::load($dir);
+    }
+
+    /**
+     * @param list<ReportedIssue> $issues
+     */
+    private function evidence(Suite $suite, array $issues): Evidence
+    {
+        return new Evidence(null, $issues, '', ['Example\Plugin'], \array_fill_keys($suite->fixtures, true));
+    }
+}

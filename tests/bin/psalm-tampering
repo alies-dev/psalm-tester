@@ -1,0 +1,21 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// Runs the project's real Psalm after tampering with what psalm-tester asks for, per TAMPER:
+//   no-polyfill  drops --plugin=<polyfill>, so no receipt is written
+//   nonce        changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
+
+$args = \array_slice($argv, 1);
+$env = \getenv();
+
+if (\getenv('TAMPER') === 'no-polyfill') {
+    $args = \array_values(\array_filter($args, static fn(string $arg): bool => !\str_starts_with($arg, '--plugin=')));
+} elseif (\getenv('TAMPER') === 'nonce') {
+    $env['PSALM_TESTER_NONCE'] = 'another-invocation';
+}
+
+$process = \proc_open([\PHP_BINARY, \dirname(__DIR__, 2) . '/vendor/bin/psalm', ...$args], [0 => \STDIN, 1 => \STDOUT, 2 => \STDERR], $pipes, null, $env);
+
+exit(\is_resource($process) ? \proc_close($process) : 1);

@@ -1,0 +1,39 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AliesDev\PsalmTester\Suite;
+
+/**
+ * @internal
+ */
+final readonly class SuiteResult
+{
+    /**
+     * @param array<string, FileResult> $files fixtures, then support files, by real path
+     * @param list<array{verdict: Verdict, message: string}> $problems suite-level: config, run and issues outside the suite's files
+     * @param list<string> $notes infos outside the suite's files
+     */
+    public function __construct(
+        public Suite $suite,
+        public Evidence $evidence,
+        public array $files,
+        public array $problems,
+        public array $notes,
+    ) {}
+
+    public function verdict(): Verdict
+    {
+        $verdict = Verdict::Pass;
+
+        foreach ($this->files as $file) {
+            $verdict = $verdict->worse($file->verdict());
+        }
+
+        foreach ($this->problems as $problem) {
+            $verdict = $verdict->worse($problem['verdict']);
+        }
+
+        return $verdict;
+    }
+}

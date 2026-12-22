@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AliesDev\PsalmTester\Suite;
+
+/**
+ * The verdict of one fixture or support file, with the reasons behind it.
+ *
+ * @internal
+ */
+final readonly class FileResult
+{
+    /**
+     * @param list<string> $unchecked why the evidence for this file is incomplete
+     * @param list<string> $failures mismatches
+     * @param list<string> $notes unexpected infos, shown without failing
+     * @param list<ReportedIssue> $unmatched issues no marker took
+     */
+    public function __construct(
+        public string $file,
+        public bool $support,
+        public SourceIndex $index,
+        public array $unchecked,
+        public array $failures,
+        public array $notes,
+        public array $unmatched,
+    ) {}
+
+    public function verdict(): Verdict
+    {
+        return match (true) {
+            $this->unchecked !== [] => Verdict::Unchecked,
+            $this->failures !== [] => Verdict::Fail,
+            default => Verdict::Pass,
+        };
+    }
+}

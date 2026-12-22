@@ -1,0 +1,127 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AliesDev\PsalmTester\Suite;
+
+/**
+ * A suite directory: psalm.xml, fixtures/ (one test per file) and the optional support/. The
+ * inventory comes from disk, independent of what Psalm visits.
+ *
+ * @internal
+ */
+final readonly class Suite
+{
+    /**
+     * @param list<string> $pluginClasses <pluginClass> entries of psalm.xml
+     * @param list<string> $fixtures real paths, sorted
+     * @param list<string> $support real paths, sorted
+     */
+    private function __construct(
+        public string $directory,
+        public string $config,
+        public array $pluginClasses,
+        public array $fixtures,
+        public array $support,
+    ) {}
+
+    /**
+     * @throws \InvalidArgumentException when $directory is not a suite
+     */
+    public static function load(string $directory): self
+    {
+        $real = \realpath($directory);
+
+        if ($real === false || !self::isSuite($real)) {
+            throw new \InvalidArgumentException(\sprintf('%s is not a suite: it needs psalm.xml and fixtures/.', $directory));
+        }
+
+        return new self(
+            $real,
+            $real . '/psalm.xml',
+            self::pluginClasses($real . '/psalm.xml'),
+            self::phpFiles($real . '/fixtures'),
+            self::phpFiles($real . '/support'),
+        );
+    }
+
+    /**
+     * The suite holding $path (a suite directory, its psalm.xml, a fixture or a directory inside
+     * fixtures/), found by walking up to the directory with psalm.xml and fixtures/.
+     *
+     * @throws \InvalidArgumentException
+     */
+    public static function containing(string $path): self
+    {
+        $real = \realpath($path);
+
+        if ($real === false) {
+            throw new \InvalidArgumentException(\sprintf('%s does not exist.', $path));
+        }
+
+        for ($dir = \is_dir($real) ? $real : \dirname($real); ; $dir = \dirname($dir)) {
+            if (self::isSuite($dir)) {
+                return self::load($dir);
+            }
+
+            if (\dirname($dir) === $dir) {
+                throw new \InvalidArgumentException(\sprintf('%s is not inside a suite (a directory with psalm.xml and fixtures/).', $path));
+            }
+        }
+    }
+
+    public function contains(string $file): bool
+    {
+        return \in_array($file, $this->fixtures, true) || \in_array($file, $this->support, true);
+    }
+
+    private static function isSuite(string $dir): bool
+    {
+        return \is_file($dir . '/psalm.xml') && \is_dir($dir . '/fixtures');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function pluginClasses(string $config): array
+    {
+        $dom = new \DOMDocument();
+
+        if (!@$dom->load($config)) {
+            return [];
+        }
+
+        $dom->xinclude();
+        $classes = [];
+
+        foreach ($dom->getElementsByTagName('pluginClass') as $element) {
+            $classes[] = \ltrim($element->getAttribute('class'), '\\');
+        }
+
+        return $classes;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function phpFiles(string $dir): array
+    {
+        if (!\is_dir($dir)) {
+            return [];
+        }
+
+        $files = [];
+        $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS));
+
+        /** @var \SplFileInfo $file */
+        foreach ($iterator as $file) {
+            if ($file->isFile() && \strtolower($file->getExtension()) === 'php') {
+                $files[] = (string) $file->getRealPath();
+            }
+        }
+
+        \sort($files, \SORT_STRING);
+
+        return $files;
+    }
+}

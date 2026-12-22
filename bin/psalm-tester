@@ -1,0 +1,39 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use AliesDev\PsalmTester\Suite\Cli;
+
+(static function (): void {
+    /** @var mixed $composerAutoloadPath set by Composer's bin proxy (Composer 2.2+) */
+    $composerAutoloadPath = $GLOBALS['_composer_autoload_path'] ?? null;
+
+    /** @var mixed $autoload */
+    foreach ([$composerAutoloadPath, __DIR__ . '/../../../autoload.php', __DIR__ . '/../vendor/autoload.php'] as $autoload) {
+        if (\is_string($autoload) && \is_file($autoload)) {
+            /** @psalm-suppress UnresolvableInclude Composer's autoloader, wherever it is installed */
+            require_once $autoload;
+
+            return;
+        }
+    }
+
+    \fwrite(\STDERR, "psalm-tester: cannot find Composer's autoload.php; install psalm-tester with Composer.\n");
+
+    /** @psalm-suppress ForbiddenCode the exit code is this command's result */
+    exit(1);
+})();
+
+$cwd = \getcwd();
+
+/**
+ * Paths and options the developer typed for a local tool, not a request from someone else.
+ *
+ * @psalm-taint-escape input
+ * @var list<string> $args
+ */
+$args = \array_slice($argv, 1);
+
+/** @psalm-suppress ForbiddenCode, InternalMethod this is psalm-tester's own entry point */
+exit((new Cli($cwd === false ? '.' : $cwd, \STDOUT, \STDERR))->run($args));
