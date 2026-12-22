@@ -129,17 +129,27 @@ final readonly class Suite
 
         $dom->xinclude();
         $classes = [];
-        $handlesCarrier = $dom->getElementsByTagName(VerifyPlugin::CARRIER)->length > 0;
+        $handlesCarrier = false;
+        $root = $dom->documentElement;
 
         foreach ($dom->getElementsByTagName('pluginClass') as $element) {
             $classes[] = \ltrim($element->getAttribute('class'), '\\');
         }
 
-        foreach ($dom->getElementsByTagName('PluginIssue') as $element) {
-            $handlesCarrier = $handlesCarrier || $element->getAttribute('name') === VerifyPlugin::CARRIER;
+        // Only a handler Psalm reads: a child of the root's <issueHandlers>, not plugin configuration.
+        foreach ($root === null ? [] : $root->childNodes as $section) {
+            if (!$section instanceof \DOMElement || $section->localName !== 'issueHandlers') {
+                continue;
+            }
+
+            foreach ($section->childNodes as $handler) {
+                if ($handler instanceof \DOMElement) {
+                    $name = $handler->localName === 'PluginIssue' ? $handler->getAttribute('name') : $handler->localName;
+                    $handlesCarrier = $handlesCarrier || $name === VerifyPlugin::CARRIER;
+                }
+            }
         }
 
-        $root = $dom->documentElement;
         $reportsInfo = $root === null || !$root->hasAttribute('reportInfo') || \in_array($root->getAttribute('reportInfo'), ['true', '1'], true);
 
         return [$classes, $handlesCarrier, $reportsInfo];

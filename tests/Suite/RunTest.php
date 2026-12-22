@@ -173,6 +173,10 @@ final class RunTest extends SuiteTestCase
         $trait = "<?php\n\nuse function Psalm\\Testing\\assertType;\n\n/** @psalm-immutable */\ntrait %s\n{\n    /** @psalm-pure */\n    public static function three(): int\n    {\n        \$x = 3;\n        assertType('3', \$x);\n\n        return \$x;\n    }\n}\n";
         $user = "<?php\n\n/** @psalm-immutable */\nfinal class %s\n{\n    use %s;\n}\n";
 
+        yield 'the polyfill\'s issue type named in plugin configuration' => [[
+            'psalm.xml' => \str_replace('<pluginClass class="AliesDev\PsalmTester\Tests\Fixtures\ExamplePlugin\Plugin"/>', '<pluginClass class="AliesDev\PsalmTester\Tests\Fixtures\ExamplePlugin\Plugin"><PsalmTesterWitness value="x"/></pluginClass>', self::config()),
+        ]];
+
         yield 'a trait analysed after its file' => [['fixtures/ATrait.php' => \sprintf($trait, 'ATrait'), 'fixtures/BUser.php' => \sprintf($user, 'BUser', 'ATrait')]];
 
         yield 'a trait analysed before its file' => [['fixtures/BTrait.php' => \sprintf($trait, 'BTrait'), 'fixtures/AUser.php' => \sprintf($user, 'AUser', 'BTrait')]];
