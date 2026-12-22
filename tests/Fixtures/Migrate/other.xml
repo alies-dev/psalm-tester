@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<psalm
+    allFunctionsGlobal="true"
+    errorLevel="1"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns="https://getpsalm.org/schema/config"
+    xsi:schemaLocation="https://getpsalm.org/schema/config ../../../vendor/vimeo/psalm/config.xsd"
+>
+    <plugins>
+        <pluginClass class="AliesDev\PsalmTester\Tests\Fixtures\ExamplePlugin\Plugin"/>
+    </plugins>
+    <projectFiles>
+        <directory name="fixtures"/>
+        
+    </projectFiles>
+</psalm>

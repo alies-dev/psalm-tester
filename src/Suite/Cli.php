@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 /**
- * `psalm-tester run|bless`. Exit codes: 0 every fixture and the suite pass, 2 a mismatch,
+ * `psalm-tester run|bless|migrate`. Exit codes: 0 every fixture and the suite pass, 2 a mismatch,
  * 255 something was not checked, 1 a usage error or a refused bless.
  *
  * @internal
@@ -16,10 +16,13 @@ final readonly class Cli
         Usage:
           psalm-tester run [--psalm=PATH] [--format=text|json] [PATH ...]
           psalm-tester bless [--psalm=PATH] FIXTURE ...
+          psalm-tester migrate [--config=PSALM_XML] PHPT_DIR SUITE_DIR
 
         run      Analyses each suite (default: tests/psalm/*/psalm.xml) once. A fixture or a directory
                  inside fixtures/ narrows the display, never the analysis or the exit code.
         bless    Fills assertType('?', ...) and `// error: ?` placeholders from a complete run, then reruns.
+        migrate  Converts 0.4 .phpt fixtures into suite fixtures. --config: the psalm.xml the tests ran
+                 with when --ARGS-- names none (default: the one bundled with psalm-tester 0.4).
 
         Exit codes: 0 pass, 2 mismatch, 255 not checked, 1 usage error or refused bless.
 
@@ -49,7 +52,7 @@ final readonly class Cli
         $operands = [];
 
         foreach ($args as $arg) {
-            if (\preg_match('/^--(psalm|format)=(.+)$/', $arg, $match) === 1) {
+            if (\preg_match('/^--(psalm|format|config)=(.+)$/', $arg, $match) === 1) {
                 $options[$match[1]] = $match[2];
             } elseif ($arg === '--help' || $arg === '-h') {
                 $operands = ['help'];
@@ -68,6 +71,9 @@ final readonly class Cli
             return match ($command) {
                 'run' => $this->runSuites($options, $operands),
                 'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands),
+                'migrate' => \count($operands) === 2
+                    ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml')
+                    : $this->usageError('migrate takes a .phpt directory and a suite directory.'),
                 'help' => $this->help(),
                 default => $this->usageError($command === null ? 'No command given.' : \sprintf('Unknown command %s.', $command)),
             };
