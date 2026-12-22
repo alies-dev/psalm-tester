@@ -53,4 +53,9 @@ final class SourceIndexTest extends TestCase
             $index->sites,
         );
     }
+
+    public function testMarkerTextDropsWhatAPhpCommentCannotHold(): void
+    {
+        self::assertSame('second part, the longest', SourceIndex::markerText("short\nsecond part, the longest ?> end"));
+    }
 }

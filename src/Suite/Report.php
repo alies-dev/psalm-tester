@@ -21,6 +21,14 @@ final readonly class Report
         private array $runs,
     ) {}
 
+    /**
+     * @return list<SuiteResult>
+     */
+    public function results(): array
+    {
+        return \array_column($this->runs, 'result');
+    }
+
     public function exitCode(): int
     {
         $verdict = Verdict::Pass;

@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 /**
- * `psalm-tester run`. Exit codes: 0 every fixture and the suite pass, 2 a mismatch, 255 something
- * was not checked, 1 a usage error.
+ * `psalm-tester run|bless`. Exit codes: 0 every fixture and the suite pass, 2 a mismatch,
+ * 255 something was not checked, 1 a usage error or a refused bless.
  *
  * @internal
  */
@@ -15,11 +15,13 @@ final readonly class Cli
     private const USAGE = <<<'TXT'
         Usage:
           psalm-tester run [--psalm=PATH] [--format=text|json] [PATH ...]
+          psalm-tester bless [--psalm=PATH] FIXTURE ...
 
         run      Analyses each suite (default: tests/psalm/*/psalm.xml) once. A fixture or a directory
                  inside fixtures/ narrows the display, never the analysis or the exit code.
+        bless    Fills assertType('?', ...) and `// error: ?` placeholders from a complete run, then reruns.
 
-        Exit codes: 0 pass, 2 mismatch, 255 not checked, 1 usage error.
+        Exit codes: 0 pass, 2 mismatch, 255 not checked, 1 usage error or refused bless.
 
         TXT;
 
@@ -65,6 +67,7 @@ final readonly class Cli
         try {
             return match ($command) {
                 'run' => $this->runSuites($options, $operands),
+                'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands),
                 'help' => $this->help(),
                 default => $this->usageError($command === null ? 'No command given.' : \sprintf('Unknown command %s.', $command)),
             };
@@ -134,6 +137,11 @@ final readonly class Cli
     public function absolute(string $path): string
     {
         return \str_starts_with($path, '/') ? $path : $this->cwd . '/' . $path;
+    }
+
+    public function relative(string $path): string
+    {
+        return (new Verifier($this->cwd))->relative($path);
     }
 
     /**

@@ -36,4 +36,24 @@ final readonly class SuiteResult
 
         return $verdict;
     }
+
+    /**
+     * Complete evidence: no unchecked file and no unchecked suite problem. Bless needs it.
+     */
+    public function isComplete(): bool
+    {
+        foreach ($this->files as $file) {
+            if ($file->verdict() === Verdict::Unchecked) {
+                return false;
+            }
+        }
+
+        foreach ($this->problems as $problem) {
+            if ($problem['verdict'] === Verdict::Unchecked) {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

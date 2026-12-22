@@ -123,6 +123,18 @@ final readonly class SourceIndex
     }
 
     /**
+     * The longest part of $message a `//` comment can hold: no line break, no `?>`, which would
+     * end the comment.
+     */
+    public static function markerText(string $message): string
+    {
+        $parts = \preg_split('/\R|\?>/', $message) ?: [];
+        \usort($parts, static fn(string $a, string $b): int => \strlen(\trim($b)) <=> \strlen(\trim($a)));
+
+        return \trim($parts[0] ?? '');
+    }
+
+    /**
      * @return array{type: string, text: ?string}|string the parsed directive or what is wrong with it
      */
     private static function parseDirective(string $directive): array|string
