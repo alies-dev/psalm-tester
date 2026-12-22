@@ -299,7 +299,8 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\n", $out);
         self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (1):\n  Swap.phpt", $out);
-        self::assertStringContainsString("Not migrated, an expectation whose %r looks around the message, which cannot be matched to one issue on its own (1):\n  Lookbehind.phpt", $out);
+        // PHPUnit 11 builds the whole pattern so that the lookbehind already fails the original run
+        self::assertMatchesRegularExpression("/Not migrated, (an expectation whose %r looks around the message, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(1\\):\n  Lookbehind.phpt\n/", $out);
         self::assertSame("<?php\n\$_ = [example_zero(), example_forbidden()]; // error: ExampleForbiddenCall \"0\", ExampleForbiddenCall\n", \file_get_contents($dir . '/suite/fixtures/SameLine.php'));
 
         [$exitCode, $out] = self::cli(['run', $dir . '/suite']);

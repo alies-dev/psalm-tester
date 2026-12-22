@@ -451,6 +451,11 @@ final readonly class Migrate
      * differently, are flagged. A `%r` with a lookaround depends on the text around the message, so
      * it cannot be matched row by row and is flagged.
      *
+     * Rows that read the same, and issues that read the same, are interchangeable, so a matching is
+     * a flow between such classes. Every matching gives the same markers when no count of the rows of
+     * one marker (type, text) on one line can drop: a marker's rows are a fixed number, so a count
+     * can only rise while another of the same marker drops.
+     *
      * @param list<Expected> $expected
      * @param list<Issue> $issues
      * @return array<int, int> expectation index => line
@@ -462,39 +467,96 @@ final readonly class Migrate
             return [];
         }
 
-        $candidates = [];
+        $rowClasses = [];
 
         foreach ($expected as $i => $row) {
             if (\preg_match('/%r.*\(\?<?[=!]/s', $row['message']) === 1) {
                 throw new \DomainException('an expectation whose %r looks around the message, which cannot be matched to one issue on its own');
             }
 
-            $candidates[$i] = \array_keys(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $row['type']
-                && ($row['line'] === null || $issue->line === $row['line'])
-                && self::matches($row['message'], $issue->message)));
+            $rowClasses[$row['type'] . "\0" . $row['message'] . "\0" . (string) $row['line']][] = $i;
         }
 
-        // fewest candidates first; identical rows take increasing issues, so no permutation repeats
-        $order = \array_keys($candidates);
-        \usort($order, static fn(int $a, int $b): int => [\count($candidates[$a]), $a] <=> [\count($candidates[$b]), $b]);
-        $found = null;
-        $signatures = [];
-        $nodes = 0;
-        self::assign(0, [], [], $order, $candidates, $expected, $issues, $found, $signatures, $nodes);
+        $issueClasses = [];
 
-        if ($nodes > 100_000) {
-            throw new \DomainException('an issue `on line %d` whose expectations have too many ways to match the original run');
+        foreach ($issues as $i => $issue) {
+            $issueClasses[$issue->type . "\0" . $issue->line . "\0" . $issue->message][] = $i;
         }
 
-        if ($found === null || \count($signatures) > 1) {
-            throw new \DomainException(\sprintf('an issue `on line %%d` that %s issue of the original run matches', $found === null ? 'no' : 'more than one'));
+        $rows = \array_values($rowClasses);
+        $classes = \array_values($issueClasses);
+        $first = \count($rows) + 2;
+        // nodes: 0 source, 1 sink, row classes from 2, issue classes from $first
+        $edges = [];
+        $groups = [];
+        $pairs = [];
+
+        foreach ($rows as $r => $members) {
+            $row = $expected[$members[0]];
+            $edges[] = [0, 2 + $r, \count($members)];
+
+            foreach ($classes as $c => $alike) {
+                $issue = $issues[$alike[0]];
+
+                if ($issue->type === $row['type'] && ($row['line'] === null || $issue->line === $row['line']) && self::matches($row['message'], $issue->message)) {
+                    $groups[\count($edges)] = $row['type'] . "\0" . (string) $row['text'] . "\0" . $issue->line;
+                    $pairs[\count($edges)] = [$r, $c];
+                    $edges[] = [2 + $r, $first + $c, \count($alike)];
+                }
+            }
+        }
+
+        foreach ($classes as $c => $alike) {
+            $edges[] = [$first + $c, 1, \count($alike)];
+        }
+
+        $nodes = $first + \count($classes);
+        [$total, $flow] = self::maxFlow($nodes, $edges);
+
+        if ($total !== \count($expected)) {
+            throw new \DomainException('an issue `on line %d` that no issue of the original run matches');
+        }
+
+        $counts = [];
+
+        foreach ($groups as $e => $group) {
+            $counts[$group] = ($counts[$group] ?? 0) + $flow[$e];
+        }
+
+        foreach ($counts as $group => $count) {
+            if ($count === 0) {
+                continue;
+            }
+
+            // the group's edges go through one more node, whose way on is capped at one fewer
+            $capped = [];
+
+            foreach ($edges as $e => [$from, $to, $capacity]) {
+                $capped[] = ($groups[$e] ?? null) === $group ? [$from, $nodes, $capacity] : [$from, $to, $capacity];
+            }
+
+            $through = [];
+
+            foreach ($edges as $e => [, $to, $capacity]) {
+                if (($groups[$e] ?? null) === $group) {
+                    $through[] = [$nodes + 1, $to, $capacity];
+                }
+            }
+
+            if (self::maxFlow($nodes + 2, [...$capped, [$nodes, $nodes + 1, $count - 1], ...$through])[0] === \count($expected)) {
+                throw new \DomainException('an issue `on line %d` that more than one issue of the original run matches');
+            }
         }
 
         $lines = [];
 
-        foreach ($expected as $i => $row) {
-            if ($row['line'] === null) {
-                $lines[$i] = $issues[$found[$i]]->line;
+        foreach ($pairs as $e => [$r, $c]) {
+            for ($n = 0; $n < ($flow[$e] ?? 0); ++$n) {
+                $index = \array_shift($rows[$r]);
+
+                if ($expected[$index]['line'] === null) {
+                    $lines[$index] = $issues[$classes[$c][0]]->line;
+                }
             }
         }
 
@@ -502,56 +564,55 @@ final readonly class Migrate
     }
 
     /**
-     * Extends a partial matching row by row, recording the first complete one and the markers of
-     * each; stops once two differ.
+     * Maximum flow from node 0 to node 1 along shortest augmenting paths.
      *
-     * @param array<int, true> $taken issues already matched
-     * @param array<int, int> $assignment row => issue
-     * @param list<int> $order
-     * @param array<int, list<int>> $candidates row => issues it matches
-     * @param list<Expected> $expected
-     * @param list<Issue> $issues
-     * @param ?array<int, int> $found
-     * @param array<string, true> $signatures
-     * @param-out ?array<int, int> $found
-     * @param-out array<string, true> $signatures
+     * @param list<array{int, int, int}> $edges from, to, capacity
+     * @return array{int, list<int>} the flow's value and each edge's flow
      */
-    private static function assign(int $depth, array $taken, array $assignment, array $order, array $candidates, array $expected, array $issues, ?array &$found, array &$signatures, int &$nodes): void
+    private static function maxFlow(int $nodes, array $edges): array
     {
-        if (++$nodes > 100_000 || \count($signatures) > 1) {
-            return;
-        }
+        $flow = \array_fill(0, \count($edges), 0);
+        $total = 0;
 
-        if ($depth === \count($order)) {
-            $markers = [];
+        while (true) {
+            // node => [edge, 1] reached along the edge, [edge, -1] against it
+            /** @var array<int, array{int, int}> $previous */
+            $previous = [0 => [0, 0]];
+            $queue = [0];
 
-            foreach ($assignment as $row => $issue) {
-                $markers[] = $issues[$issue]->line . "\0" . $expected[$row]['type'] . "\0" . (string) $expected[$row]['text'];
-            }
+            while ($queue !== [] && !isset($previous[1])) {
+                $node = \array_shift($queue);
 
-            \sort($markers);
-            $signatures[\implode("\n", $markers)] = true;
-            $found ??= $assignment;
-
-            return;
-        }
-
-        $row = $order[$depth];
-
-        foreach ($candidates[$row] as $issue) {
-            if (isset($taken[$issue])) {
-                continue;
-            }
-
-            foreach ($assignment as $other => $otherIssue) {
-                $identical = $expected[$other]['type'] === $expected[$row]['type'] && $expected[$other]['message'] === $expected[$row]['message'] && $expected[$other]['line'] === $expected[$row]['line'];
-
-                if ($identical && $other < $row && $otherIssue > $issue) {
-                    continue 2;
+                foreach ($edges as $e => [$from, $to, $capacity]) {
+                    if ($from === $node && !isset($previous[$to]) && $flow[$e] < $capacity) {
+                        $previous[$to] = [$e, 1];
+                        $queue[] = $to;
+                    } elseif ($to === $node && !isset($previous[$from]) && $flow[$e] > 0) {
+                        $previous[$from] = [$e, -1];
+                        $queue[] = $from;
+                    }
                 }
             }
 
-            self::assign($depth + 1, $taken + [$issue => true], $assignment + [$row => $issue], $order, $candidates, $expected, $issues, $found, $signatures, $nodes);
+            if (!isset($previous[1]) || $nodes < 2) {
+                return [$total, $flow];
+            }
+
+            $amount = \PHP_INT_MAX;
+            $path = [];
+
+            for ($node = 1; $node !== 0;) {
+                [$e, $direction] = $previous[$node] ?? throw new \LogicException('a broken augmenting path');
+                $path[] = [$e, $direction];
+                $amount = \min($amount, $direction === 1 ? $edges[$e][2] - $flow[$e] : $flow[$e]);
+                $node = $direction === 1 ? $edges[$e][0] : $edges[$e][1];
+            }
+
+            foreach ($path as [$e, $direction]) {
+                $flow[$e] += $direction * $amount;
+            }
+
+            $total += $amount;
         }
     }
 
