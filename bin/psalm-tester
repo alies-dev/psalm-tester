@@ -35,5 +35,8 @@ $cwd = \getcwd();
  */
 $args = \array_slice($argv, 1);
 
+/** @psalm-taint-escape shell the launcher the developer ran, quoted where it is suggested again */
+$program = $argv[0] ?? 'psalm-tester';
+
 /** @psalm-suppress ForbiddenCode, InternalMethod this is psalm-tester's own entry point */
-exit((new Cli($cwd === false ? '.' : $cwd, \STDOUT, \STDERR))->run($args));
+exit((new Cli($cwd === false ? '.' : $cwd, \STDOUT, \STDERR, $program))->run($args));

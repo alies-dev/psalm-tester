@@ -176,7 +176,7 @@ final readonly class Report
             $type = $group[0]->type;
             $place = self::place($this->verifier->relative($group[0]->file));
             $out .= \count($group) === 1
-                ? \sprintf("%s%s outside the suite's files: %s\n", $prefix, \ucfirst($kind), (string) \preg_replace('/\s*\R\s*/', ' ', $this->verifier->describe($group[0])))
+                ? \sprintf("%s%s outside the suite's files: %s\n", $prefix, \ucfirst($kind), (string) \preg_replace('/[ \t]*(?:\r\n|\r|\n)[ \t]*/', ' ', $this->verifier->describe($group[0])))
                 : \sprintf("%s%d %ss %s outside the suite's files, in %s (first: %s:%d)\n", $prefix, \count($group), $kind, $type, $place, $this->verifier->relative($group[0]->file), $group[0]->line);
         }
 

@@ -34,11 +34,13 @@ final readonly class Cli
     /**
      * @param resource $out
      * @param resource $err
+     * @param string $program how the user invoked psalm-tester, for commands it suggests
      */
     public function __construct(
         string $cwd,
         private mixed $out,
         private mixed $err,
+        private string $program = 'psalm-tester',
     ) {
         $real = \realpath($cwd);
         $this->cwd = $real === false ? $cwd : $real;
@@ -213,7 +215,7 @@ final readonly class Cli
             return $this->usageError(\sprintf('Unknown format %s: use text or json.', $format));
         }
 
-        $command = ['vendor/bin/psalm-tester', 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$paths];
+        $command = [$this->program, 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$paths];
         $quoted = \array_map(static fn(string $word): string => \preg_match('~^[\w./=:@%+,-]+$~', $word) === 1 ? $word : \escapeshellarg($word), $command);
         $report = $this->analyse($this->psalm($options), $this->select($paths), \implode(' ', $quoted));
         \fwrite($this->out, $format === 'json' ? $report->json() : $report->text());

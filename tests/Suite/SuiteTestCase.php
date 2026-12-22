@@ -53,10 +53,12 @@ abstract class SuiteTestCase extends TestCase
 
     /**
      * @param array<string, string> $files suite-relative path => contents, written over the copy
+     * @param string $name a directory inside the scratch directory to copy into, '' for none
      */
-    protected function exampleCopy(array $files = []): string
+    protected function exampleCopy(array $files = [], string $name = ''): string
     {
-        $dir = $this->scratchDir();
+        $dir = $this->scratchDir() . ($name === '' ? '' : '/' . $name);
+        @\mkdir($dir);
         $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::EXAMPLE, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::SELF_FIRST);
 
         /** @var \SplFileInfo $item */
@@ -92,7 +94,7 @@ abstract class SuiteTestCase extends TestCase
         $err = \fopen('php://memory', 'w+');
         self::assertIsResource($out);
         self::assertIsResource($err);
-        $exitCode = (new Cli(self::ROOT, $out, $err))->run($args);
+        $exitCode = (new Cli(self::ROOT, $out, $err, 'vendor/bin/psalm-tester'))->run($args);
         \rewind($out);
         \rewind($err);
 

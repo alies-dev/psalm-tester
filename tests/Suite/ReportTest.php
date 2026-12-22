@@ -22,12 +22,13 @@ final class ReportTest extends SuiteTestCase
         $verifier = new Verifier($dir);
         $evidence = new Evidence(null, [
             new ReportedIssue($suite->fixtures[0], 2, 1, 'UndefinedFunction', 'Function foo does not exist', true),
-            new ReportedIssue($dir . '/lib/B.php', 3, 1, 'ExampleDiagnostic', "first line\n  second line\n  third line", true),
+            // Å is C3 85 in UTF-8; 85 is NEL, which a byte-mode \R takes for a line break
+            new ReportedIssue($dir . '/lib/Å.php', 3, 1, 'ExampleDiagnostic', "first line\n  second line\r\n  third line", true),
         ], '', ['Example\Plugin'], \array_fill_keys($suite->fixtures, true));
         $report = new Report($verifier, [['result' => $verifier->verify($suite, $evidence, $suite->snapshot(), []), 'display' => null]]);
 
-        self::assertStringContainsString("  FAIL       suite: Error outside the suite's files: lib/B.php:3: ExampleDiagnostic: first line second line third line\n", $report->text());
-        self::assertStringContainsString('first line\n  second line\n  third line', $report->json());
+        self::assertStringContainsString("  FAIL       suite: Error outside the suite's files: lib/Å.php:3: ExampleDiagnostic: first line second line third line\n", $report->text());
+        self::assertStringContainsString('first line\n  second line\r\n  third line', $report->json());
     }
 
     public function testNativeBackslashPathsGroupByPackageAndDirectory(): void
