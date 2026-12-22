@@ -18,7 +18,7 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString(\sprintf('Migrated 5 fixtures into 3 suites: %s, %s-other, %s-taint', $suite, $suite, $suite), $out);
         self::assertStringContainsString('Converted @psalm-check-type into assertType() in 2 of them.', $out);
         self::assertFileExists($suite . '-taint/fixtures/Nested/Taint.php');
-        self::assertStringContainsString("Not migrated, --SKIPIF-- has no suite equivalent (1):\n  Nested/Skipped.phpt", $out);
+        self::assertStringContainsString("Not migrated, --SKIPIF-- always skips (1):\n  Nested/Skipped.phpt", $out);
         self::assertStringContainsString("Not migrated, an expected issue on a line no marker can address (inside a string, a comment or inline HTML) (1):\n  Echo.phpt", $out);
         self::assertStringContainsString("Not migrated, --ARGS-- does not parse: Unterminated ' quote in arguments: --config='unterminated (1):\n  BadArgs.phpt", $out);
         self::assertStringContainsString("Not migrated, non-exact @psalm-check-type: the strict assertType() gives another verdict (1):\n  NonExact.phpt", $out);
@@ -119,9 +119,8 @@ final class MigrateTest extends SuiteTestCase
         $dir = $this->scratchDir();
         \mkdir($dir . '/phpt');
         $phpts = [
-            // `on line %d`: two issues match each expectation, on two lines and on one
-            'TwoLines' => "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden() must not be called\n",
-            'OneLine' => "--FILE--\n<?php\n\$_ = example_forbidden(); \$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden() must not be called\n",
+            // `on line %d`: two different patterns both match both issues
+            'Overlap' => "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden() must %s\n",
             'Absorbing' => "--FILE--\n<?php\n\$_ = example_forbidden(); \$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called%A\n",
             // a fixed line, but %A absorbs the second issue
             'FixedAbsorb' => "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line 3: example_forbidden() must not be called%A\n",
@@ -146,7 +145,7 @@ final class MigrateTest extends SuiteTestCase
 
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\nConverted @psalm-check-type into assertType() in 1 of them.", $out);
-        self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (2):\n  OneLine.phpt\n  TwoLines.phpt", $out);
+        self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (1):\n  Overlap.phpt", $out);
         self::assertStringContainsString("Not migrated, the original run reports another number of issues than the expectation has lines (a %a or %A absorbs some), so not every issue can get a marker (2):\n  Absorbing.phpt\n  FixedAbsorb.phpt", $out);
         self::assertStringContainsString("Not migrated, @psalm-check-type on a class member or a clause (else, elseif, case, catch, finally), where Psalm ignores it (1):\n  OnElse.phpt", $out);
         // PHPUnit 12+ throws on the invalid regex, PHPUnit 11 only fails to match; either way the batch goes on
@@ -158,6 +157,58 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("Not migrated, @psalm-check-type of \$a['a\\b'], which is not a variable or a fetch assertType() can take (1):\n  BackslashKey.phpt", $out);
         self::assertStringContainsString("function g(): void { echo 'g'; } \\Psalm\\Testing\\assertType('42', \$x);", (string) \file_get_contents($dir . '/suite/fixtures/OnFunction.php'));
         self::assertSame(['OnFunction.php'], \array_values(\array_diff((array) \scandir($dir . '/suite/fixtures'), ['.', '..'])));
+    }
+
+    public function testASkipifScriptBecomesRequiresDirectives(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        // lines count from the top of the .phpt: --SKIPIF-- takes two
+        $forbidden = "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 5: example_forbidden() must not be called\n";
+        \file_put_contents($dir . '/phpt/Met.phpt', "--SKIPIF--\n<?php if (!class_exists(\\Psalm\\Config::class)) { echo 'skip'; }\n" . $forbidden);
+        \file_put_contents($dir . '/phpt/Unmet.phpt', "--SKIPIF--\n<?php if (!\\Composer\\InstalledVersions::isInstalled('acme/missing')) { echo 'skip'; }\n" . $forbidden);
+        \file_put_contents($dir . '/phpt/UnmetAnyLine.phpt', "--SKIPIF--\n<?php if (!\\Composer\\InstalledVersions::isInstalled('acme/missing')) { echo 'skip'; }\n" . \str_replace(['on line 5', '--EXPECT--'], ['on line %d', '--EXPECTF--'], $forbidden));
+        \file_put_contents($dir . '/phpt/Unknown.phpt', "--SKIPIF--\n<?php if (getenv('X')) { echo 'skip'; }\n" . $forbidden);
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 2 fixtures into 1 suites: {$dir}/suite\n", $out);
+        self::assertStringContainsString("Turned --SKIPIF-- into `requires` directives in 2 of them; 1 are skipped here.\n", $out);
+        self::assertStringContainsString("Not migrated, --EXPECTF-- needs a run to place its issues, and the fixture is skipped here (requires acme/missing, which is not installed): migrate where it runs (1):\n  UnmetAnyLine.phpt", $out);
+        self::assertStringContainsString("Not migrated, --SKIPIF-- does something other than test for packages, versions and classes (1):\n  Unknown.phpt", $out);
+        $marker = ' // error: ExampleForbiddenCall "example_forbidden() must not be called"';
+        self::assertSame("<?php\n// psalm-tester: requires class Psalm\\Config\n\$_ = example_forbidden();{$marker}\n", \file_get_contents($dir . '/suite/fixtures/Met.php'));
+        self::assertSame("<?php\n// psalm-tester: requires acme/missing\n\$_ = example_forbidden();{$marker}\n", \file_get_contents($dir . '/suite/fixtures/Unmet.php'));
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Met.php\n  SKIPPED    fixtures/Unmet.php\n             requires acme/missing, which is not installed\n", $out);
+    }
+
+    public function testIdenticalExpectationsTakeTheIssuesTheyMatchTogether(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        $twice = "--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden() must not be called\n";
+        \file_put_contents($dir . '/phpt/TwoLines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n" . $twice);
+        \file_put_contents($dir . '/phpt/OneLine.phpt', "--FILE--\n<?php\n\$_ = example_forbidden(); \$_ = example_forbidden();\n" . $twice);
+        \file_put_contents($dir . '/phpt/ThreeOfTwo.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n" . $twice . "ExampleForbiddenCall on line 5: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 2 fixtures into 1 suites: {$dir}/suite\n", $out);
+        $marker = '// error: ExampleForbiddenCall "example_forbidden() must not be called"';
+        self::assertSame("<?php\n\$_ = example_forbidden(); {$marker}\n\$_ = example_forbidden(); {$marker}\n", \file_get_contents($dir . '/suite/fixtures/TwoLines.php'));
+        self::assertSame("<?php\n\$_ = example_forbidden(); \$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\", ExampleForbiddenCall \"example_forbidden() must not be called\"\n", \file_get_contents($dir . '/suite/fixtures/OneLine.php'));
+        // the fixed-line expectation's issue matches the group's pattern too: three issues for two
+        self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (1):\n  ThreeOfTwo.phpt", $out);
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
     }
 
     public function testAnUnanalysedCallRejectsOnlyItsFixture(): void

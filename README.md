@@ -359,14 +359,20 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   reported (once Psalm reports such an issue at the class itself it comes back in the fixture), and
   `<ClassMustBeFinal errorLevel="suppress"/>` under `issueHandlers`, an issue project mode reports for fixture classes
   and file arguments never did. migrate says so; remove either to test it. A `psalm.xml` already in the suite
-  directory is never changed. Fixtures with `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on
-  a line no marker can address (inside a string, a comment or inline HTML) or output that is not an issue line are
-  listed and left out.
+  directory is never changed. A `--SKIPIF--` script becomes `// psalm-tester: requires` directives when migrate can
+  read it without running it: tests of `class_exists()` and its kin, `InstalledVersions::isInstalled()` and
+  `::satisfies()`, and `version_compare()` of a package's class constant (such as `Application::VERSION`), also inside
+  static helper methods it finds through the project's autoloader. A fixture skipped where migrate runs is migrated
+  only if it needs no run (no `on line %d`, no `%a` or `%A`), and keeps its `@psalm-check-type` tags. Fixtures with
+  any other `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on a line no marker
+  can address (inside a string, a comment or inline HTML) or output that is not an issue line are listed and left
+  out.
 
   Two conversions take evidence from Psalm (`--psalm=PATH` picks the binary). Fixtures with `--EXPECTF--` or a
   `@psalm-check-type` docblock first run the way 0.4 ran them; one that does not pass there, or whose run reports another
   number of issues than it expects (a `%a` or `%A` absorbed some), is left out. An issue `on line %d` gets the line of
-  the one issue of that run with its type and a matching message; none or several, and the fixture is left out. Each
+  the one issue of that run with its type and a matching message (identical expectations take as many matching issues
+  together); otherwise the fixture is left out. Each
   `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);`
   where Psalm checks the tag (after the statement the docblock belongs to, a function declaration included; at the
   docblock before a `return` or `throw` and at the end of a block), without moving a line. Migrate then runs the new

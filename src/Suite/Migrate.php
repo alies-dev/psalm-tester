@@ -28,8 +28,8 @@ use PHPUnit\Framework\Constraint\StringMatchesFormatDescription;
  * @internal
  * @psalm-import-type Check from CheckTypeConversion
  * @psalm-type Expected = array{type: string, line: ?int, message: string, text: ?string}
- * @psalm-type Parsed = array{phpt: string, key: string, config: string, taint: bool, code: string, firstLine: int, expected: list<Expected>, run: bool}
- * @psalm-type Fixture = array{code: string, converted: ?string, checks: list<Check>}
+ * @psalm-type Parsed = array{phpt: string, key: string, config: string, taint: bool, code: string, firstLine: int, expected: list<Expected>, run: bool, directives: list<string>, unmet: ?string, absorbs: bool}
+ * @psalm-type Fixture = array{code: string, converted: ?string, checks: list<Check>, unmet?: ?string, directives?: bool}
  */
 final readonly class Migrate
 {
@@ -87,6 +87,8 @@ final readonly class Migrate
             }
 
             $groups[$fixture['key']] ??= ['config' => $fixture['config'], 'taint' => $fixture['taint'], 'fixtures' => []];
+            $finished['unmet'] = $fixture['unmet'];
+            $finished['directives'] = $fixture['directives'] !== [];
             $groups[$fixture['key']]['fixtures'][$relative] = $finished;
         }
 
@@ -94,6 +96,8 @@ final readonly class Migrate
         $suites = [];
         $migrated = 0;
         $convertedCount = 0;
+        $requiring = 0;
+        $skippedHere = 0;
         $generated = false;
         $failures = [];
 
@@ -151,6 +155,11 @@ final readonly class Migrate
                 continue;
             }
 
+            foreach (\array_diff_key($written, $removed) as $relative => $_) {
+                $requiring += $group['fixtures'][$relative]['directives'] ? 1 : 0;
+                $skippedHere += $group['fixtures'][$relative]['unmet'] !== null ? 1 : 0;
+            }
+
             $migrated += \count($written) - $deleted;
             $suites[] = $dir;
             $generated = $generated || $newConfig;
@@ -160,6 +169,10 @@ final readonly class Migrate
         \sort($suites);
         $report = \sprintf("Migrated %d fixtures into %d suites: %s\n", $migrated, \count($suites), \implode(', ', $suites));
         $report .= \sprintf("Converted @psalm-check-type into assertType() in %d of them.\n", $convertedCount);
+
+        if ($requiring > 0) {
+            $report .= \sprintf("Turned --SKIPIF-- into `requires` directives in %d of them; %d are skipped here.\n", $requiring, $skippedHere);
+        }
 
         if ($generated) {
             $report .= "The psalm.xml files written suppress ClassMustBeFinal and set hideExternalErrors=\"true\", as 0.4's file arguments did; remove them to test either.\n";
@@ -218,7 +231,7 @@ final readonly class Migrate
             throw new \DomainException('the .phpt does not parse: ' . (string) \preg_replace('/ in \S+\.phpt/', '', $e->getMessage()));
         }
 
-        foreach (['SKIPIF', 'XFAIL', 'CONFLICTS'] as $section) {
+        foreach (['XFAIL', 'CONFLICTS'] as $section) {
             if (isset($sections[$section])) {
                 throw new \DomainException(\sprintf('--%s-- has no suite equivalent', $section));
             }
@@ -234,6 +247,16 @@ final readonly class Migrate
         if ($expectation === null) {
             throw new \DomainException('no --EXPECT-- or --EXPECTF-- section');
         }
+
+        // --SKIPIF-- becomes `requires` directives, when it reads as them
+        $directives = isset($sections['SKIPIF']) ? SkipIfScript::directives($sections['SKIPIF'][0]) : [];
+        $index = SourceIndex::fromContents("<?php\n" . \implode('', \array_map(static fn(string $directive): string => '// psalm-tester: ' . $directive . "\n", $directives)));
+
+        if ($index->malformed !== []) {
+            throw new \DomainException('--SKIPIF-- gives a requirement a directive cannot hold: ' . $index->malformed[0]['problem']);
+        }
+
+        $unmet = Requirements::unmet($index->requirements);
 
         $expected = [];
         // Every --EXPECTF-- runs: a %a or %A can absorb issues, which only the issue count of a run shows.
@@ -268,7 +291,20 @@ final readonly class Migrate
 
         [$key, $config, $taint] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
 
-        return ['phpt' => $phpt, 'key' => $key, 'config' => $config, 'taint' => $taint, 'code' => $code, 'firstLine' => $firstLine, 'expected' => $expected, 'run' => $run];
+        return [
+            'phpt' => $phpt,
+            'key' => $key,
+            'config' => $config,
+            'taint' => $taint,
+            'code' => $code,
+            'firstLine' => $firstLine,
+            'expected' => $expected,
+            // a fixture skipped here cannot run in 0.4 mode either
+            'run' => $run && $unmet === null,
+            'directives' => $directives,
+            'unmet' => $unmet,
+            'absorbs' => isset($sections['EXPECTF']) && \preg_match('/(?<!%)%[aA]/', $expectation) === 1,
+        ];
     }
 
     /**
@@ -306,6 +342,14 @@ final readonly class Migrate
     {
         $issues = [];
 
+        if ($fixture['unmet'] !== null) {
+            foreach ($fixture['expected'] as $expected) {
+                if ($expected['line'] === null || $fixture['absorbs']) {
+                    throw new \DomainException(\sprintf('--EXPECTF-- needs a run to place its issues, and the fixture is skipped here (%s): migrate where it runs', $fixture['unmet']));
+                }
+            }
+        }
+
         if ($fixture['run']) {
             if ($result === null || $result->outcome !== Outcome::Passed) {
                 throw new \DomainException($runFailure ?? 'the original .phpt does not pass in 0.4 mode, so nothing can be taken from its run');
@@ -319,28 +363,18 @@ final readonly class Migrate
         }
 
         $markers = [];
+        $lines = self::resolveLines($fixture['expected'], $issues);
 
-        foreach ($fixture['expected'] as $expected) {
-            $line = $expected['line'];
-
-            if ($line === null) {
-                $candidates = \array_values(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $expected['type'] && self::matches($expected['message'], $issue->message)));
-
-                if (\count($candidates) !== 1) {
-                    throw new \DomainException(\sprintf('an issue `on line %%d` that %s issue of the original run matches', $candidates === [] ? 'no' : 'more than one'));
-                }
-
-                $line = $candidates[0]->line;
-            }
-
-            $markers[$line - $fixture['firstLine'] + 1][] = [$expected['type'], $expected['text']];
+        foreach ($fixture['expected'] as $i => $expected) {
+            $markers[($expected['line'] ?? $lines[$i]) - $fixture['firstLine'] + 1][] = [$expected['type'], $expected['text']];
         }
 
         $code = $fixture['code'];
         $converted = null;
         $checks = [];
 
-        if (CheckTypeConversion::hasTag($code)) {
+        // a fixture skipped here keeps its tags, which Psalm checks wherever it runs
+        if ($fixture['unmet'] === null && CheckTypeConversion::hasTag($code)) {
             foreach ($issues as $issue) {
                 if ($issue->type === 'CheckType') {
                     throw new \DomainException('a @psalm-check-type the original expects to fail, which assertType() would turn into a failing fixture');
@@ -348,10 +382,76 @@ final readonly class Migrate
             }
 
             [$converted, $checks] = CheckTypeConversion::convert($code);
-            $converted = $checks === [] ? null : self::placeMarkers($converted . "\n", $markers);
+            $converted = $checks === [] ? null : self::withDirectives(self::placeMarkers($converted . "\n", $markers), $fixture['directives']);
         }
 
-        return ['code' => self::placeMarkers($code . "\n", $markers), 'converted' => $converted, 'checks' => $checks];
+        return ['code' => self::withDirectives(self::placeMarkers($code . "\n", $markers), $fixture['directives']), 'converted' => $converted, 'checks' => $checks];
+    }
+
+    /**
+     * The code with `// psalm-tester:` directive lines right after its opening tag.
+     *
+     * @param list<string> $directives
+     * @throws \DomainException
+     */
+    private static function withDirectives(string $code, array $directives): string
+    {
+        if ($directives === []) {
+            return $code;
+        }
+
+        if (!\str_starts_with($code, '<?php') || \preg_match('/^<\?php([ \t]*)(\r?\n)?/', $code, $match) !== 1) {
+            throw new \DomainException('--SKIPIF-- with a --FILE-- that does not open with <?php, where the directives go');
+        }
+
+        $lines = \implode("\n", \array_map(static fn(string $directive): string => '// psalm-tester: ' . $directive, $directives));
+
+        // keep what follows the tag on its own line, never on a comment line
+        return '<?php' . "\n" . $lines . "\n" . \substr($code, \strlen($match[0]));
+    }
+
+    /**
+     * The lines of the `on line %d` expectations. Identical expectations (same type and pattern) form
+     * a group, and a group of n takes the n original issues that match it, as long as no other group
+     * matches any of them: which identical expectation takes which issue makes no difference to the
+     * markers. Any other count, or an issue two groups match, is flagged.
+     *
+     * @param list<Expected> $expected
+     * @param list<Issue> $issues
+     * @return array<int, int> expectation index => line
+     * @throws \DomainException
+     */
+    private static function resolveLines(array $expected, array $issues): array
+    {
+        $groups = [];
+
+        foreach ($expected as $i => $expectation) {
+            if ($expectation['line'] === null) {
+                $groups[$expectation['type'] . "\0" . $expectation['message']][] = $i;
+            }
+        }
+
+        $lines = [];
+        $claimed = [];
+
+        foreach ($groups as $members) {
+            $first = $expected[$members[0]];
+            $candidates = \array_keys(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $first['type'] && self::matches($first['message'], $issue->message)));
+
+            if (\count($candidates) !== \count($members) || \array_intersect_key($claimed, \array_flip($candidates)) !== []) {
+                throw new \DomainException(\sprintf(
+                    'an issue `on line %%d` that %s issue of the original run matches',
+                    \count($candidates) < \count($members) ? 'no' : 'more than one',
+                ));
+            }
+
+            foreach ($candidates as $n => $candidate) {
+                $claimed[$candidate] = true;
+                $lines[$members[$n]] = $issues[$candidate]->line;
+            }
+        }
+
+        return $lines;
     }
 
     /**

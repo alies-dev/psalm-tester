@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
   requirement does not hold is skipped, not analysed, and does not fail.
 - `migrate` turns `--taint-analysis` into a taint suite (`runTaintAnalysis="true"`), and the configs it writes set
   `hideExternalErrors="true"` and suppress `ClassMustBeFinal`, as 0.4's file arguments did.
+- `migrate` turns `--SKIPIF--` scripts it can read (package, version and class tests, also in static helpers) into
+  `requires` directives, and places identical `on line %d` expectations together.
 
 ### Changed
 
