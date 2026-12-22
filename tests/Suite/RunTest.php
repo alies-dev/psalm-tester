@@ -414,18 +414,7 @@ final class RunTest extends SuiteTestCase
             'fixtures/Psalm.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n",
             'fixtures/Isolated.php' => "<?php\n// psalm-tester: requires class AliesDev\\PsalmTester\\Suite\\Cli\n",
         ]);
-        // another Composer installation: its own installed packages, an autoloader that maps none of psalm-tester
-        $vendor = $this->scratchDir() . '/vendor';
-        \mkdir($vendor . '/bin', 0777, true);
-        \mkdir($vendor . '/composer');
-        \symlink(self::ROOT . '/vendor/bin/psalm', $vendor . '/bin/psalm');
-        $installed = "['root' => ['name' => 'acme/root', 'pretty_version' => '1.0.0', 'version' => '1.0.0.0', 'reference' => null, 'type' => 'project', 'install_path' => __DIR__ . '/../..', 'aliases' => [], 'dev' => true], 'versions' => ['acme/other' => ['pretty_version' => '1.2.0', 'version' => '1.2.0.0', 'reference' => null, 'type' => 'library', 'install_path' => __DIR__ . '/../acme/other', 'aliases' => [], 'dev_requirement' => false]]]";
-        \file_put_contents($vendor . '/composer/installed.php', "<?php return {$installed};\n");
-        \file_put_contents($vendor . '/autoload.php', \sprintf(
-            "<?php\nrequire %s;\nspl_autoload_register(static function (string \$class): void { if (str_starts_with(\$class, 'Composer\\\\Semver\\\\')) { require %s . str_replace('\\\\', '/', substr(\$class, 15)) . '.php'; } });\n\\Composer\\InstalledVersions::reload(require __DIR__ . '/composer/installed.php');\n",
-            \var_export(self::ROOT . '/vendor/composer/InstalledVersions.php', true),
-            \var_export(self::ROOT . '/vendor/composer/semver/src/', true),
-        ));
+        $vendor = $this->fakeVendor("\\Composer\\InstalledVersions::reload(require __DIR__ . '/composer/installed.php');\n");
 
         [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
 
@@ -440,6 +429,58 @@ final class RunTest extends SuiteTestCase
 
         self::assertSame(255, $exitCode, $out);
         self::assertStringContainsString($loose . ' is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $out);
+
+        // a bin/psalm symlinked to another installation's proxy: two vendors claim it
+        \unlink($vendor . '/bin/psalm');
+        \symlink(self::ROOT . '/vendor/bin/psalm', $vendor . '/bin/psalm');
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('/bin/psalm and its real path belong to different Composer vendor directories', $out);
+    }
+
+    public function testARequirementWithoutAnAnswerLeavesTheSuiteUnchecked(): void
+    {
+        // autoloading this class throws: no answer, not a skip
+        $suite = $this->exampleCopy(['fixtures/Broken.php' => "<?php\n// psalm-tester: requires class AliesDev\\PsalmTester\\Tests\\Fixtures\\SkipIf\\Broken\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('could not be answered with', $out);
+        self::assertStringContainsString('RuntimeException: Broken fails to load.', $out);
+
+        // an autoloader that prints a plausible answer and stops: not this probe's answer
+        $vendor = $this->fakeVendor("echo '[null]';\nexit(0);\n");
+        $suite = $this->exampleCopy(['fixtures/Needs.php' => "<?php\n// psalm-tester: requires acme/other\n"]);
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('could not be answered with', $out);
+    }
+
+    /**
+     * A Composer installation of its own: acme/other 1.2.0 installed, an autoloader that maps none of
+     * psalm-tester, and a bin/psalm proxy that runs psalm-tester's Psalm.
+     *
+     * @return string the vendor directory
+     */
+    private function fakeVendor(string $autoload): string
+    {
+        $vendor = $this->scratchDir() . '/vendor';
+        \mkdir($vendor . '/bin', 0777, true);
+        \mkdir($vendor . '/composer');
+        \file_put_contents($vendor . '/bin/psalm', \sprintf("<?php\nrequire %s;\n", \var_export(self::ROOT . '/vendor/bin/psalm', true)));
+        $installed = "['root' => ['name' => 'acme/root', 'pretty_version' => '1.0.0', 'version' => '1.0.0.0', 'reference' => null, 'type' => 'project', 'install_path' => __DIR__ . '/../..', 'aliases' => [], 'dev' => true], 'versions' => ['acme/other' => ['pretty_version' => '1.2.0', 'version' => '1.2.0.0', 'reference' => null, 'type' => 'library', 'install_path' => __DIR__ . '/../acme/other', 'aliases' => [], 'dev_requirement' => false]]]";
+        \file_put_contents($vendor . '/composer/installed.php', "<?php return {$installed};\n");
+        \file_put_contents($vendor . '/autoload.php', \sprintf(
+            "<?php\nrequire %s;\nspl_autoload_register(static function (string \$class): void { if (str_starts_with(\$class, 'Composer\\\\Semver\\\\')) { require %s . str_replace('\\\\', '/', substr(\$class, 15)) . '.php'; } });\n%s",
+            \var_export(self::ROOT . '/vendor/composer/InstalledVersions.php', true),
+            \var_export(self::ROOT . '/vendor/composer/semver/src/', true),
+            $autoload,
+        ));
+
+        return $vendor;
     }
 
     public function testManyErrorsOutsideTheSuitesFilesPrintABoundedSummary(): void

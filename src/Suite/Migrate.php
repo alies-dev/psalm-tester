@@ -70,7 +70,7 @@ final readonly class Migrate
             $relative = \substr($phpt, \strlen($phptDir) + 1);
 
             try {
-                $parsed[$relative] = $this->parse($phpt, $defaultConfig, $runtime ??= self::runtime($psalm));
+                $parsed[$relative] = $this->parse($phpt, $defaultConfig, $runtime ??= self::runtime($psalm, $this->cwd));
             } catch (\DomainException $e) {
                 $skipped[$e->getMessage()][] = $relative;
             }
@@ -329,10 +329,10 @@ final readonly class Migrate
     /**
      * What answers requirements for the project of the analysing Psalm, or why nothing does.
      */
-    private static function runtime(string $psalm): Requirements|string
+    private static function runtime(string $psalm, string $cwd): Requirements|string
     {
         try {
-            return new Requirements(ProjectRuntime::ofPsalm($psalm));
+            return new Requirements(ProjectRuntime::ofPsalm($psalm), $cwd);
         } catch (\RuntimeException $e) {
             return $e->getMessage();
         }
@@ -454,7 +454,10 @@ final readonly class Migrate
      * Rows that read the same, and issues that read the same, are interchangeable, so a matching is
      * a flow between such classes. Every matching gives the same markers when no count of the rows of
      * one marker (type, text) on one line can drop: a marker's rows are a fixed number, so a count
-     * can only rise while another of the same marker drops.
+     * can only rise while another of the same marker drops. The check routes all edges of one
+     * (marker, line) through one shared node, so a row may leave there by another row's edge: that
+     * over-approximates the matchings, and can flag a fixture whose markers are in fact unique, never
+     * accept one whose markers are not.
      *
      * @param list<Expected> $expected
      * @param list<Issue> $issues
@@ -470,8 +473,9 @@ final readonly class Migrate
         $rowClasses = [];
 
         foreach ($expected as $i => $row) {
-            if (\preg_match('/%r.*\(\?<?[=!]/s', $row['message']) === 1) {
-                throw new \DomainException('an expectation whose %r looks around the message, which cannot be matched to one issue on its own');
+            // a raw regex can depend on the rest of the output (lookarounds, conditions on other rows' groups)
+            if (\str_contains(\str_replace('%%', '', $row['message']), '%r')) {
+                throw new \DomainException('an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own');
             }
 
             $rowClasses[$row['type'] . "\0" . $row['message'] . "\0" . (string) $row['line']][] = $i;
@@ -745,7 +749,7 @@ final readonly class Migrate
     {
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
-        $skipped = Requirements::skipped($suite, $sources, $psalm);
+        $skipped = Requirements::skipped($suite, $sources, $psalm, $this->cwd);
         $evidence = \is_string($skipped) ? new Evidence($skipped) : (new PolyfillProducer($psalm, $this->cwd))->produce($suite, \array_keys($skipped));
 
         return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], \is_string($skipped) ? [] : $skipped);

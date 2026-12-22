@@ -19,7 +19,13 @@ final class Requirements
     /** @var array<string, ?string> requirement key => reason, null when met */
     private array $answers = [];
 
-    public function __construct(public readonly ProjectRuntime $runtime) {}
+    /**
+     * @param string $cwd the project root, where Psalm runs too
+     */
+    public function __construct(
+        public readonly ProjectRuntime $runtime,
+        private readonly string $cwd,
+    ) {}
 
     /**
      * The fixtures of a suite whose requirements do not hold, with the first one that does not; or,
@@ -28,7 +34,7 @@ final class Requirements
      * @param array<string, string> $sources real path => contents, as the run reads them
      * @return array<string, string>|string real path => reason, or why nothing can be answered
      */
-    public static function skipped(Suite $suite, array $sources, string $psalm): array|string
+    public static function skipped(Suite $suite, array $sources, string $psalm, string $cwd): array|string
     {
         $byFixture = [];
 
@@ -45,7 +51,7 @@ final class Requirements
         }
 
         try {
-            $self = new self(ProjectRuntime::ofPsalm($psalm));
+            $self = new self(ProjectRuntime::ofPsalm($psalm), $cwd);
             $self->ask(\array_merge(...\array_values($byFixture)));
             $skipped = [];
 
@@ -103,33 +109,90 @@ final class Requirements
             return;
         }
 
+        // files, not pipes: nothing the project prints can block either side
+        $input = \tmpfile();
+        $stdout = \tmpfile();
+        $stderr = \tmpfile();
+
+        if ($input === false || $stdout === false || $stderr === false) {
+            throw new \RuntimeException('Failed to create temporary files for the process that answers `requires` directives.');
+        }
+
+        \fwrite($input, \json_encode(\array_values($questions), \JSON_THROW_ON_ERROR));
+        \rewind($input);
+        $nonce = \bin2hex(\random_bytes(16));
         $pipes = [];
-        $process = \proc_open([\PHP_BINARY, __DIR__ . '/requirements-probe.php', $this->runtime->vendor . '/autoload.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->runtime->vendor);
+        $process = \proc_open(
+            [\PHP_BINARY, '-d', 'display_errors=stderr', __DIR__ . '/requirements-probe.php', $this->runtime->vendor . '/autoload.php', $nonce],
+            [0 => $input, 1 => $stdout, 2 => $stderr],
+            $pipes,
+            $this->cwd,
+        );
 
         if (!\is_resource($process)) {
             throw new \RuntimeException('Failed to start the process that answers `requires` directives.');
         }
 
-        \fwrite($pipes[0], \json_encode(\array_values($questions), \JSON_THROW_ON_ERROR));
-        \fclose($pipes[0]);
-        $output = (string) \stream_get_contents($pipes[1]);
-        $error = (string) \stream_get_contents($pipes[2]);
-        \fclose($pipes[1]);
-        \fclose($pipes[2]);
         $exitCode = \proc_close($process);
+        \rewind($stdout);
+        \rewind($stderr);
+        $output = (string) \stream_get_contents($stdout);
+        $error = (string) \stream_get_contents($stderr);
+        $answers = self::answers($output, $nonce, \count($questions));
 
-        /** @var mixed $answers */
-        $answers = \json_decode($output, true);
-
-        if ($exitCode !== 0 || !\is_array($answers) || \count($answers) !== \count($questions)) {
-            throw new \RuntimeException(\sprintf("`requires` directives could not be answered with %s/autoload.php (exit code %d).\n%s", $this->runtime->vendor, $exitCode, \trim($error . "\n" . $output)));
+        if ($exitCode !== 0 || $answers === null) {
+            throw new \RuntimeException(\sprintf(
+                "`requires` directives could not be answered with %s/autoload.php (exit code %d).\n%s",
+                $this->runtime->vendor,
+                $exitCode,
+                \trim($error . "\n" . $output) === '' ? '(no output)' : \trim($error . "\n" . $output),
+            ));
         }
 
         foreach (\array_keys($questions) as $i => $key) {
-            /** @var mixed $answer */
-            $answer = $answers[$i] ?? null;
-            $this->answers[$key] = \is_string($answer) ? $answer : null;
+            $this->answers[$key] = $answers[$i];
         }
+    }
+
+    /**
+     * The answers of this invocation: printed last between its nonce, a list of exactly $count
+     * reasons or nulls; null for anything else.
+     *
+     * @return ?list<?string>
+     */
+    private static function answers(string $output, string $nonce, int $count): ?array
+    {
+        $output = \rtrim($output, "\n");
+
+        if (!\str_ends_with($output, $nonce)) {
+            return null;
+        }
+
+        $start = \strrpos(\substr($output, 0, -\strlen($nonce)), $nonce);
+
+        if ($start === false) {
+            return null;
+        }
+
+        /** @var mixed $answers */
+        $answers = \json_decode(\substr($output, $start + \strlen($nonce), -\strlen($nonce)), true);
+
+        if (!\is_array($answers) || !\array_is_list($answers) || \count($answers) !== $count) {
+            return null;
+        }
+
+        $valid = [];
+
+        /** @var mixed $answer */
+        foreach ($answers as $answer) {
+            if ($answer !== null && !\is_string($answer)) {
+                return null;
+            }
+
+            $valid[] = $answer;
+        }
+
+        return $valid;
     }
 
     /**

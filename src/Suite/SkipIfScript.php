@@ -57,7 +57,19 @@ final class SkipIfScript
     public static function directives(string $script, ProjectRuntime $runtime, string $cwd): array
     {
         $self = new self($runtime, $cwd);
-        $statements = $self->parse($script, 'the --SKIPIF-- script');
+        $statements = \array_values(\array_filter(
+            $self->parse($script, 'the --SKIPIF-- script'),
+            static fn(Stmt $statement): bool => !$statement instanceof Stmt\Nop && !($statement instanceof Stmt\InlineHTML && \trim($statement->value) === ''),
+        ));
+
+        // the bootstrap is the first statement or there is none
+        $first = $statements[0] ?? null;
+
+        if ($first instanceof Stmt\Expression && $first->expr instanceof Expr\Include_) {
+            $self->bootstrap($first->expr);
+            \array_shift($statements);
+        }
+
         [$skip] = $self->execute($statements, ['const', true], [], null, 0);
 
         return $self->requirements(['not', $skip]);
@@ -102,9 +114,7 @@ final class SkipIfScript
             }
 
             if ($statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Include_) {
-                $this->bootstrap($statement->expr, $class === null && !$this->bootstrapped && $this->atoms === []);
-
-                continue;
+                throw new \DomainException('--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first');
             }
 
             $output = $statement instanceof Stmt\Echo_ && \count($statement->exprs) === 1 ? $statement->exprs[0]
@@ -406,32 +416,22 @@ final class SkipIfScript
     }
 
     /**
-     * The script's `require getcwd() . '/vendor/autoload.php';` (or `__DIR__ . '<relative>/vendor/autoload.php'`,
-     * against the directory 0.4 wrote the script to): the selected project's autoloader, included once
-     * before anything is tested.
+     * The script's first statement `require getcwd() . '/vendor/autoload.php';`: the selected project's
+     * autoloader (0.4 ran the script in the project's directory), included before anything is tested.
      *
      * @throws \DomainException
      */
-    private function bootstrap(Expr\Include_ $include, bool $allowed): void
+    private function bootstrap(Expr\Include_ $include): void
     {
         $path = $include->expr;
-        $base = null;
-        $relative = '';
+        $file = false;
 
-        if ($path instanceof Expr\BinaryOp\Concat && $path->right instanceof Node\Scalar\String_) {
-            $relative = $path->right->value;
-
-            if ($path->left instanceof Expr\FuncCall && $path->left->name instanceof Node\Name && \strtolower($path->left->name->getLast()) === 'getcwd' && $path->left->getArgs() === []) {
-                $base = $this->cwd;
-            } elseif ($path->left instanceof Node\Scalar\MagicConst\Dir) {
-                // 0.4 wrote the script to its temporary directory
-                $base = \sys_get_temp_dir();
-            }
+        if ($path instanceof Expr\BinaryOp\Concat && $path->right instanceof Node\Scalar\String_ && $path->right->value === '/vendor/autoload.php'
+            && $path->left instanceof Expr\FuncCall && $path->left->name instanceof Node\Name && \strtolower($path->left->name->getLast()) === 'getcwd' && $path->left->getArgs() === []) {
+            $file = \realpath($this->cwd . '/vendor/autoload.php');
         }
 
-        $file = $base === null ? false : \realpath($base . $relative);
-
-        if (!$allowed || $file === false || !\str_ends_with($relative, '/vendor/autoload.php') || $file !== \realpath($this->runtime->vendor . '/autoload.php')) {
+        if ($file === false || $file !== \realpath($this->runtime->vendor . '/autoload.php')) {
             throw new \DomainException('--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first');
         }
 

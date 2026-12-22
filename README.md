@@ -299,9 +299,10 @@ acme_count('x');
   malformed markers and placeholders still do. Requirements are answered for the Composer installation the
   analysing Psalm (`--psalm`) belongs to, in one child PHP process per suite that loads only its `vendor/autoload.php`:
   Composer's `InstalledVersions` (with `composer/semver` for constraints) and `class_exists()`,
-  `interface_exists()`, `trait_exists()` and `enum_exists()` there; never psalm-tester's own process. When the Psalm
-  binary is not in a Composer `vendor/` (read from the path as given, then from its real path), or the child gives no
-  answer, a suite with requirements is unchecked. A suite whose
+  `interface_exists()`, `trait_exists()` and `enum_exists()` there, from the project's directory; never
+  psalm-tester's own process. A suite with requirements is unchecked when the Psalm binary is not in a Composer
+  `vendor/`, when the path as given and its real path lie in two different ones, or when the child gives no complete
+  answer (anything it throws, such as a class that fails to load, is no answer). A suite whose
   fixtures are all skipped is unchecked, and a skipped fixture that still shows up in Psalm's run fails the suite.
 - Any other error in the run fails the suite, in fixtures, in `support/` or anywhere else, including occurrences
   Psalm reports once for a group (Psalm 7.45 and later). Unexpected infos are shown and do not fail. A policy that
@@ -367,9 +368,9 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   and file arguments never did. migrate says so; remove either to test it. A `psalm.xml` already in the suite
   directory is never changed (a ClassMustBeFinal handler the config sets is kept, and migrate names those suites).
   A `--SKIPIF--` script becomes `// psalm-tester: requires` directives when migrate can read it without running it,
-  and only when they skip exactly when the script would. It reads one small grammar and flags anything else: first
-  `require getcwd() . '/vendor/autoload.php';` (or `__DIR__ . '.../vendor/autoload.php'`, relative to the temporary
-  directory 0.4 wrote the script to), which must be the `vendor/autoload.php` of the Psalm that analyses; then
+  and only when they skip exactly when the script would. It reads one small grammar and flags anything else: an
+  optional first statement `require getcwd() . '/vendor/autoload.php';` (any other include, anywhere, is flagged),
+  which must be the `vendor/autoload.php` of the Psalm that analyses; then
   `if (...) { echo|print ...; }` statements (no `else`), `exit;`/`return;`, and calls of static helper methods (found
   through the project's class map, read, never loaded) whose bodies keep to the same grammar plus `return` of a
   condition. A condition joins with `!`, `&&` and `||` the probes `class_exists()`, `interface_exists()`,
@@ -389,7 +390,7 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   number of issues than it expects (a `%a` or `%A` absorbed some), is left out. An issue `on line %d` gets the line of
   the issue it is matched to when every expectation row, fixed line or `%d`, is matched to a distinct issue of that
   run it matches on its own (type, line, message pattern); every such matching must place the same markers, or the
-  fixture is left out, and so is a `%r` that looks around the message. Each
+  fixture is left out, and so is one whose expectations use `%r`, which can depend on the rest of the output. Each
   `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);`
   where Psalm checks the tag (after the statement the docblock belongs to, a function declaration included; at the
   docblock before a `return` or `throw` and at the end of a block), without moving a line. Migrate then runs the new

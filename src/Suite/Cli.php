@@ -106,7 +106,7 @@ final readonly class Cli
         foreach ($selection as $item) {
             $suite = $item['suite'];
             $sources = $suite->snapshot();
-            $skipped = Requirements::skipped($suite, $sources, $psalm);
+            $skipped = Requirements::skipped($suite, $sources, $psalm, $this->cwd);
             $evidence = \is_string($skipped) ? new Evidence($skipped) : $producer->produce($suite, \array_keys($skipped));
             $skipped = \is_string($skipped) ? [] : $skipped;
             $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources), $skipped), 'display' => $item['display']];

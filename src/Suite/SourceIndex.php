@@ -209,6 +209,10 @@ final readonly class SourceIndex
      */
     private static function parseRequirement(string $directive, int $line): array|string
     {
+        if (\preg_match('//u', $directive) !== 1) {
+            return 'a directive that is not valid UTF-8';
+        }
+
         if (\preg_match('/^requires\s+(class|interface|trait|enum)\s+\\\\?([A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\\\\[A-Za-z_\x80-\xff][\w\x80-\xff]*)*)$/', $directive, $match) === 1) {
             /** @var 'class'|'interface'|'trait'|'enum' $kind */
             $kind = $match[1];

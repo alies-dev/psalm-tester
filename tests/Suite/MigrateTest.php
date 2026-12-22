@@ -188,6 +188,20 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("  PASS       fixtures/Met.php\n  SKIPPED    fixtures/Unmet.php\n             requires acme/missing, which is not installed\n", $out);
     }
 
+    public function testARequirementWithoutAnAnswerIsLeftOut(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/A.phpt', "--SKIPIF--\n<?php require getcwd() . '/vendor/autoload.php'; if (!class_exists(\\AliesDev\\PsalmTester\\Tests\\Fixtures\\SkipIf\\Broken::class)) { echo 'skip'; }\n--FILE--\n<?php\n--EXPECT--\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('Not migrated, --SKIPIF-- requirements cannot be answered: `requires` directives could not be answered with', $out);
+        self::assertStringContainsString("RuntimeException: Broken fails to load.", $out);
+        self::assertStringContainsString("Migrated 0 fixtures", $out);
+    }
+
     public function testAProjectProbeWithoutTheAutoloaderIsLeftOut(): void
     {
         $dir = $this->scratchDir();
@@ -291,6 +305,8 @@ final class MigrateTest extends SuiteTestCase
         \file_put_contents($dir . '/phpt/Swap.phpt', "--FILE--\n<?php\nhhh(); ggg();\n// gap\nggg(); hhh();\n--EXPECTF--\nUndefinedFunction on line %d: Function hhh does not exist%s\nUndefinedFunction on line 3: %s\nUndefinedFunction on line %d: Function ggg does not exist%s\nUndefinedFunction on line 5: %s\n");
         // Astra: the fixed row must not take the issue only the `%d` row matches
         \file_put_contents($dir . '/phpt/SameLine.phpt', "--FILE--\n<?php\n\$_ = [example_zero(), example_forbidden()];\n--EXPECTF--\nExampleForbiddenCall on line %d: 0\nExampleForbiddenCall on line 3: %s\n");
+        // any %r: a condition on another row's group, a lookaround, ...
+        \file_put_contents($dir . '/phpt/Raw.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: %rexample_forbidden.*%r\n");
         // Astra: a lookbehind matches in the whole output but not on one message
         \file_put_contents($dir . '/phpt/Lookbehind.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: %r(?<=: )example_forbidden.*%r\n");
 
@@ -300,7 +316,9 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\n", $out);
         self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (1):\n  Swap.phpt", $out);
         // PHPUnit 11 builds the whole pattern so that the lookbehind already fails the original run
-        self::assertMatchesRegularExpression("/Not migrated, (an expectation whose %r looks around the message, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(1\\):\n  Lookbehind.phpt\n/", $out);
+        self::assertMatchesRegularExpression("/Not migrated, (an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(\\d\\):\n  Lookbehind.phpt\n/", $out);
+        self::assertMatchesRegularExpression("/Not migrated, (an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(\\d\\):\n(  Lookbehind.phpt\n)?  Raw.phpt\n/", $out);
+        self::assertFileDoesNotExist($dir . '/suite/fixtures/Raw.php');
         self::assertSame("<?php\n\$_ = [example_zero(), example_forbidden()]; // error: ExampleForbiddenCall \"0\", ExampleForbiddenCall\n", \file_get_contents($dir . '/suite/fixtures/SameLine.php'));
 
         [$exitCode, $out] = self::cli(['run', $dir . '/suite']);

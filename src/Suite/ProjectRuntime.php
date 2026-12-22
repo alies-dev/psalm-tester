@@ -28,24 +28,35 @@ final readonly class ProjectRuntime
 
     /**
      * The vendor directory of vendor/bin/psalm (Composer's proxy) or vendor/vimeo/psalm/psalm, read
-     * from the path as given first (a symlinked path repository resolves elsewhere), then from its real path.
+     * from the path as given and from its real path. Only one of them may be a Composer vendor
+     * directory (a vimeo/psalm symlinked from a path repository resolves out of it); two different
+     * ones, such as a bin/psalm symlinked to another installation's proxy, leave it undecided.
      *
      * @throws \RuntimeException naming why the Psalm binary has no project to answer for
      */
     public static function ofPsalm(string $psalm): self
     {
         $real = \realpath($psalm);
+        $vendors = [];
 
-        foreach (\array_unique([$psalm, $real === false ? $psalm : $real]) as $path) {
+        foreach ([$psalm, $real === false ? $psalm : $real] as $path) {
             $directory = \dirname($path);
             $vendor = \basename($directory) === 'bin' ? \dirname($directory) : \dirname($directory, 2);
 
             if (\is_file($vendor . '/composer/installed.php') && \is_file($vendor . '/autoload.php')) {
-                return self::read((string) \realpath($vendor));
+                $vendors[(string) \realpath($vendor)] = true;
             }
         }
 
-        throw new \RuntimeException(\sprintf('%s is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $psalm));
+        if (\count($vendors) > 1) {
+            throw new \RuntimeException(\sprintf('%s and its real path belong to different Composer vendor directories (%s), so `requires` cannot be answered.', $psalm, \implode(', ', \array_keys($vendors))));
+        }
+
+        if ($vendors === []) {
+            throw new \RuntimeException(\sprintf('%s is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $psalm));
+        }
+
+        return self::read(\array_key_first($vendors));
     }
 
     public function prettyVersion(string $package): ?string

@@ -65,6 +65,14 @@ final class SourceIndexTest extends TestCase
         self::assertSame($accepted ? [] : ['a directive goes before the first statement (after `declare(...);` if there is one)'], \array_column($index->malformed, 'problem'));
     }
 
+    public function testADirectiveThatIsNotUtf8IsMalformed(): void
+    {
+        $index = SourceIndex::fromContents("<?php\n// psalm-tester: requires class Acme\\\xC3\x28\n");
+
+        self::assertSame([], $index->requirements);
+        self::assertSame(['a directive that is not valid UTF-8'], \array_column($index->malformed, 'problem'));
+    }
+
     public function testMalformedDirectivesAreReported(): void
     {
         $index = SourceIndex::fromContents("<?php\nfoo(); // error: Invalid Argument\nbar(); // error:\nbaz(); // error: A,\nqux(); // error: A, , B\n// error: Dangling\n");
