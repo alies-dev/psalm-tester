@@ -14,10 +14,12 @@ All notable changes to this project are documented here. The format follows
   [1.0 suites](README.md#10-suites).
 - A polyfill Psalm plugin, loaded with `--plugin`, that reports the analysed files, the registered plugins and what
   each `assertType()` saw, on Psalm 6.10 and 7.
+- `migrate` resolves issues expected `on line %d` from a run of the original `.phpt` and converts
+  `@psalm-check-type` tags into `assertType()` calls when the migrated suite gives them the same verdict.
 
 ### Changed
 
-- `ext-dom` and `ext-tokenizer` are now required. The `.phpt` API of 0.4 is unchanged.
+- `ext-dom`, `ext-tokenizer` and `nikic/php-parser` (already required by Psalm) are now required. The `.phpt` API of 0.4 is unchanged.
 
 ## [0.4.0] (2026-09-30)
 

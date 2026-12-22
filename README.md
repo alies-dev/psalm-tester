@@ -337,9 +337,20 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   `--ARGS--` gets its own suite, `SUITE_DIR-<config name>`, numbered from `-2` when the name is taken. The suite's
   `psalm.xml` is that config with paths rebased to the suite (also from a config with
   `resolveFromConfigFile="false"`), `projectFiles` set to `fixtures/` and `findUnusedCode` off unless the config sets
-  it. Fixtures with `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue `on line %d`,
-  an issue on a line no marker can address (inside a string, a comment or inline HTML) or output that is not an
-  issue line are listed and left out.
+  it. Fixtures with `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on a line no
+  marker can address (inside a string, a comment or inline HTML) or output that is not an issue line are listed and
+  left out.
+
+  Two conversions take evidence from Psalm (`--psalm=PATH` picks the binary). Fixtures with an issue `on line %d` or a
+  `@psalm-check-type` tag first run the way 0.4 ran them; one that does not pass there is left out. An issue
+  `on line %d` gets the line of the issue that run matched to it. Each `@psalm-check-type-exact $x = T` and
+  `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);` where Psalm checked the tag (after the
+  statement the docblock belongs to; at the docblock before a `return`, a `throw` or the end of a block), without
+  moving a line. Then the new suite runs, and a converted fixture stays only if every call it got passes there, as
+  its tag did. Plain `@psalm-check-type` only checks containment, so it often fails that test and is listed. Tags on
+  declarations (ignored by Psalm), in docblocks with other content, on expressions `assertType()` cannot take, or
+  that the original expects to fail are listed as well. Run `migrate` in an environment where that suite can run
+  (`COMPOSER` and the like).
 
 ### Exit codes
 

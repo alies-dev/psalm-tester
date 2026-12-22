@@ -11,36 +11,43 @@ final class MigrateTest extends SuiteTestCase
     public function testMigratedFixturesPassAndTheRestIsReported(): void
     {
         $suite = $this->scratchDir() . '/default';
-        \mkdir($suite . '/support', 0777, true);
-        \copy(self::EXAMPLE . '/support/functions.php', $suite . '/support/functions.php');
 
-        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Suites/example/psalm.xml', 'tests/Fixtures/Migrate', $suite]);
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', 'tests/Fixtures/Migrate', $suite]);
 
         self::assertSame(0, $exitCode, $out);
-        self::assertStringContainsString(\sprintf('Migrated 2 fixtures into 2 suites: %s, %s-other', $suite, $suite), $out);
+        self::assertStringContainsString(\sprintf('Migrated 4 fixtures into 2 suites: %s, %s-other', $suite, $suite), $out);
+        self::assertStringContainsString('Converted @psalm-check-type into assertType() in 2 of them.', $out);
         self::assertStringContainsString("Not migrated, --ARGS-- --taint-analysis has no suite equivalent (1):\n  Nested/Taint.phpt", $out);
         self::assertStringContainsString("Not migrated, --SKIPIF-- has no suite equivalent (1):\n  Nested/Skipped.phpt", $out);
-        self::assertStringContainsString("Not migrated, an issue line given as a format specifier (1):\n  AnyLine.phpt", $out);
         self::assertStringContainsString("Not migrated, an expected issue on a line no marker can address (inside a string, a comment or inline HTML) (1):\n  Echo.phpt", $out);
         self::assertStringContainsString("Not migrated, --ARGS-- does not parse: Unterminated ' quote in arguments: --config='unterminated (1):\n  BadArgs.phpt", $out);
-        self::assertSame(<<<'PHP'
-            <?php
-
-            $_ = example_forbidden(); // error: ExampleForbiddenCall "example_forbidden() must"
-            // error: ExampleForbiddenCall "example_forbidden() must not be called"
-            // error: ExampleForbiddenCall "example_forbidden() must not be called"
-            $_ = example_forbidden(); $_ = example_forbidden(); // two calls
-            $answer = example_answer();
-            /** @psalm-check-type-exact $answer = 42 */
-
-            PHP, \file_get_contents($suite . '/fixtures/Forbidden.php'));
+        self::assertStringContainsString("Not migrated, non-exact @psalm-check-type: the strict assertType() gives another verdict (1):\n  NonExact.phpt", $out);
+        self::assertStringContainsString("Not migrated, a @psalm-check-type the original expects to fail, which assertType() would turn into a failing fixture (1):\n  ExpectedCheckFailure.phpt", $out);
+        self::assertStringContainsString("Not migrated, converted @psalm-check-type: an issue the original expected is no longer reported (1):\n  LostUnused.phpt", $out);
+        self::assertFileDoesNotExist($suite . '/fixtures/NonExact.php');
+        self::assertDirectoryDoesNotExist($suite . '-unused', 'A suite whose fixtures all went again is not left behind.');
+        self::assertSame(
+            "<?php\n\$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n",
+            \file_get_contents($suite . '/fixtures/AnyLine.php'),
+            'An `on line %d` expectation takes the line of the issue the original run reports.',
+        );
+        $forbidden = (string) \file_get_contents($suite . '/fixtures/Forbidden.php');
+        self::assertStringContainsString("// error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n\$_ = example_forbidden(); \$_ = example_forbidden(); // two calls\n\$answer = example_answer();\n", $forbidden);
+        self::assertStringContainsString(" \\Psalm\\Testing\\assertType('42', \$answer);\n", $forbidden);
+        self::assertStringNotContainsString('@psalm-check-type', $forbidden);
+        self::assertStringContainsString("    \\Psalm\\Testing\\assertType('42', \$x);\n    return \$x;", (string) \file_get_contents($suite . '/fixtures/BeforeReturn.php'));
         self::assertFileExists($suite . '-other/fixtures/OtherConfig.php');
         self::assertStringContainsString('findUnusedCode="false"', (string) \file_get_contents($suite . '-other/psalm.xml'));
-        self::assertStringContainsString('<directory name="support"/>', (string) \file_get_contents($suite . '/psalm.xml'));
 
         [$exitCode, $out] = self::cli(['run', $suite]);
 
         self::assertSame(0, $exitCode, $out);
+
+        \file_put_contents($suite . '/fixtures/Forbidden.php', \str_replace("assertType('42'", "assertType('43'", $forbidden));
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('Forbidden.php:8: assertType(): expected 43, actual 42.', $out);
     }
 
     public function testEveryDistinctArgsStringGetsItsOwnSuite(): void

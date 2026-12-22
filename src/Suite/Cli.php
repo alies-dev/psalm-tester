@@ -16,7 +16,7 @@ final readonly class Cli
         Usage:
           psalm-tester run [--psalm=PATH] [--format=text|json] [PATH ...]
           psalm-tester bless [--psalm=PATH] FIXTURE ...
-          psalm-tester migrate [--config=PSALM_XML] PHPT_DIR SUITE_DIR
+          psalm-tester migrate [--config=PSALM_XML] [--psalm=PATH] PHPT_DIR SUITE_DIR
 
         run      Analyses each suite (default: tests/psalm/*/psalm.xml) once. A fixture or a directory
                  inside fixtures/ narrows the display, never the analysis or the exit code.
@@ -66,7 +66,7 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
-        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm'], 'migrate' => ['config']][$command] ?? [];
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm'], 'migrate' => ['config', 'psalm']][$command] ?? [];
 
         foreach (\array_keys($options) as $option) {
             if (!\in_array($option, $allowed, true)) {
@@ -79,7 +79,7 @@ final readonly class Cli
                 'run' => $this->runSuites($options, $operands),
                 'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands),
                 'migrate' => \count($operands) === 2
-                    ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml')
+                    ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml', $this->psalm($options))
                     : $this->usageError('migrate takes a .phpt directory and a suite directory.'),
                 'help' => $this->help(),
                 default => $this->usageError($command === null ? 'No command given.' : \sprintf('Unknown command %s.', $command)),
