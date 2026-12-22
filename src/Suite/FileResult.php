@@ -17,6 +17,7 @@ final readonly class FileResult
      * @param list<string> $notes unexpected infos, shown without failing
      * @param list<ReportedIssue> $unmatched issues no marker took
      * @param list<array{line: int, type: string, text: ?string}> $missing markers no issue took
+     * @param ?string $skipped why the fixture was not analysed: a `requires` directive that does not hold
      */
     public function __construct(
         public string $file,
@@ -27,6 +28,7 @@ final readonly class FileResult
         public array $notes,
         public array $unmatched,
         public array $missing = [],
+        public ?string $skipped = null,
     ) {}
 
     public function verdict(): Verdict
@@ -34,6 +36,7 @@ final readonly class FileResult
         return match (true) {
             $this->unchecked !== [] => Verdict::Unchecked,
             $this->failures !== [] => Verdict::Fail,
+            $this->skipped !== null => Verdict::Skipped,
             default => Verdict::Pass,
         };
     }

@@ -22,10 +22,13 @@ All notable changes to this project are documented here. The format follows
 
 - Marker lists: `// error: TaintedHtml, TaintedTextWithQuotes "text"`, each listed type taking its own issue. `bless`
   and `migrate` write them where a line has several expectations.
+- `// psalm-tester: requires vendor/package [constraint]` and `requires class Name` directives: a fixture whose
+  requirement does not hold is skipped, not analysed, and does not fail.
 
 ### Changed
 
-- `ext-dom`, `ext-tokenizer` and `nikic/php-parser` (already required by Psalm) are now required. The `.phpt` API of 0.4 is unchanged.
+- `ext-dom`, `ext-tokenizer`, `composer/semver` and `nikic/php-parser` (the last two already required by Psalm) are
+  now required. The `.phpt` API of 0.4 is unchanged.
 
 ## [0.4.0] (2026-09-30)
 

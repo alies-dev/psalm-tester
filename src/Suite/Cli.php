@@ -106,8 +106,9 @@ final readonly class Cli
         foreach ($selection as $item) {
             $suite = $item['suite'];
             $sources = $suite->snapshot();
-            $evidence = $producer->produce($suite);
-            $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources)), 'display' => $item['display']];
+            $skipped = Requirements::skipped($suite, $sources);
+            $evidence = $producer->produce($suite, \array_keys($skipped));
+            $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources), $skipped), 'display' => $item['display']];
         }
 
         return new Report($verifier, $runs, $jsonCommand);

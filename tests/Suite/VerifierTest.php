@@ -40,6 +40,20 @@ final class VerifierTest extends SuiteTestCase
         self::assertSame('Unexpected error outside the suite\'s files: psalm.xml:1: ConfigIssue: Unknown attribute', $result->problems[0]['message']);
     }
 
+    public function testASkippedFixtureThatWasAnalysedFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\nfoo(); // error: UndefinedFunction\n");
+        $file = $suite->fixtures[0];
+
+        $result = (new Verifier($suite->directory))->verify($suite, $this->evidence($suite, []), $suite->snapshot(), [], [$file => 'requires acme/missing, which is not installed']);
+
+        self::assertSame(Verdict::Skipped, $result->files[$file]->verdict());
+        self::assertContains(
+            ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
+            $result->problems,
+        );
+    }
+
     public function testConflictingWitnessesFail(): void
     {
         $suite = $this->suite("<?php\n\\Psalm\\Testing\\assertType('int', \$x);\n");

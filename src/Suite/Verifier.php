@@ -29,8 +29,9 @@ final readonly class Verifier
     /**
      * @param array<string, string> $sources the bytes of the suite's files taken before the run
      * @param list<string> $drift how the suite changed while Psalm analysed it
+     * @param array<string, string> $skipped fixtures left out of the run, with the reason
      */
-    public function verify(Suite $suite, Evidence $evidence, array $sources, array $drift): SuiteResult
+    public function verify(Suite $suite, Evidence $evidence, array $sources, array $drift, array $skipped = []): SuiteResult
     {
         $problems = [];
         $notes = [];
@@ -91,6 +92,18 @@ final readonly class Verifier
         foreach ([...$suite->fixtures, ...$suite->support] as $file) {
             $support = \in_array($file, $suite->support, true);
             $index = SourceIndex::fromContents($sources[$file] ?? '');
+
+            if (isset($skipped[$file])) {
+                $files[$file] = new FileResult($file, false, $index, [], [], [], [], [], $skipped[$file]);
+
+                // fail closed: a fixture left out must leave no trace in the run
+                if (isset($evidence->completed[$file]) || isset($evidence->witnesses[$file]) || isset($issuesByFile[$file])) {
+                    $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('%s is skipped (%s), yet Psalm analysed it.', $this->relative($file), $skipped[$file])];
+                }
+
+                continue;
+            }
+
             $positiveControl = $positiveControl || (!$support && $index->hasExpectations());
             $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes, $suite->reportsInfo);
         }

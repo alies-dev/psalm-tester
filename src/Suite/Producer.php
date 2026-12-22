@@ -12,5 +12,8 @@ namespace AliesDev\PsalmTester\Suite;
  */
 interface Producer
 {
-    public function produce(Suite $suite): Evidence;
+    /**
+     * @param list<string> $skipped fixtures to leave out of the analysis (real paths)
+     */
+    public function produce(Suite $suite, array $skipped = []): Evidence;
 }

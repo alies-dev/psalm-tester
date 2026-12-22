@@ -291,6 +291,13 @@ acme_count('x');
   given, is a substring of the message and belongs to the type before it; it may hold commas. Each listed type takes
   one distinct issue of any severity. A plugin's
   issue types are accepted as written, so a misspelt one shows up as a marker nothing matched.
+- `// psalm-tester: requires vendor/package [constraint]` and `// psalm-tester: requires class Name` are directives,
+  comment lines before the first statement. When one does not hold, the fixture is `SKIPPED` with the reason: it is
+  not analysed (a copy of `psalm.xml` beside it ignores the file for that run; `psalm.xml` itself is never changed)
+  and does not fail. Packages and constraints are checked with Composer's runtime API (`InstalledVersions`,
+  `composer/semver`) and classes, interfaces, traits and enums through the autoloader of the project psalm-tester is
+  installed in. A suite whose fixtures are all skipped is unchecked, and a skipped fixture that still shows up in
+  Psalm's run fails the suite.
 - Any other error in the run fails the suite, in fixtures, in `support/` or anywhere else, including occurrences
   Psalm reports once for a group (Psalm 7.45 and later). Unexpected infos are shown and do not fail. A policy that
   fails the run without an issue, such as `minTypeCoverage`, fails the suite too.
@@ -370,7 +377,7 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
 
 | Code | Meaning |
 |---|---|
-| 0 | Every fixture and the suite pass. |
+| 0 | Every fixture and the suite pass; skipped fixtures do not count against it. |
 | 2 | A mismatch: a wrong type, a missing or unexpected error, a malformed marker, a placeholder, a failed policy. |
 | 255 | Something was not checked: a fixture Psalm did not analyse as a project file (`ignoreFiles`, a parse failure, a crash), an `assertType()` it never analysed, no receipt from the polyfill or one this version does not read, the plugin under test not registered, no positive control, a file changed during the run. Known mismatches are still printed. |
 | 1 | A usage error (an unknown option, a path that selects no fixture), bless refused, or migrate failed to write a suite config. |

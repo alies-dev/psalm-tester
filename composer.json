@@ -35,6 +35,7 @@
         "ext-dom": "*",
         "ext-tokenizer": "*",
         "composer-runtime-api": "^2",
+        "composer/semver": "^1.4 || ^2.0 || ^3.0",
         "nikic/php-parser": "^5.0",
         "phpunit/phpunit": "^11 || ^12 || ^13",
         "vimeo/psalm": "^6.10 || ^7.0.0-beta16"

@@ -323,6 +323,57 @@ final class RunTest extends SuiteTestCase
         self::assertStringNotContainsString('fixtures/Forbidden.php', $out);
     }
 
+    public function testAFixtureWhoseRequirementDoesNotHoldIsSkippedAndNotAnalysed(): void
+    {
+        $suite = $this->exampleCopy([
+            // wrong in every way, but never analysed: an unknown class, a wrong type, a missing error
+            'fixtures/Missing.php' => "<?php\n// psalm-tester: requires acme/not-installed ^1.0\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('string', new Acme\\Missing());\n",
+            'fixtures/Old.php' => "<?php\n# psalm-tester: requires vimeo/psalm <1.0\n\$_ = example_forbidden(); // error: InvalidArgument\n",
+            'fixtures/NoClass.php' => "<?php\n// psalm-tester: requires class Acme\\Missing\n\$_ = new Acme\\Missing();\n",
+            // these hold, so the fixture is analysed and its wrong expectation fails
+            'fixtures/Held.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n// psalm-tester: requires class Psalm\\Config\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('string', example_answer());\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Missing.php\n             requires acme/not-installed ^1.0, which is not installed\n", $out);
+        self::assertMatchesRegularExpression('~  SKIPPED    fixtures/Old.php\n             requires vimeo/psalm <1.0, installed: \S+\n~', $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/NoClass.php\n             requires class Acme\\Missing, which does not exist here\n", $out);
+        self::assertStringContainsString('Held.php:7: assertType(): expected string, actual 42.', $out);
+        self::assertStringContainsString('Fixtures: 3 passed, 1 failed, 0 unchecked, 3 skipped. Exit code 2.', $out);
+        self::assertSame([], \glob($suite . '/.psalm-tester-*'), 'The config copy is removed.');
+        self::assertStringNotContainsString('ignoreFiles', (string) \file_get_contents($suite . '/psalm.xml'));
+
+        \file_put_contents($suite . '/fixtures/Held.php', "<?php\n// psalm-tester: requires vimeo/psalm\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n");
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testASuiteOfSkippedFixturesIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Answer.php' => "<?php\n// psalm-tester: requires acme/not-installed\n", 'fixtures/Forbidden.php' => "<?php\n// psalm-tester: requires acme/not-installed\n"]);
+        \unlink($suite . '/fixtures/Nested/Scope.php');
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('Every fixture of the suite is skipped, so nothing was analysed.', $out);
+    }
+
+    public function testAMalformedOrLateDirectiveFailsItsFixture(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Bad.php' => "<?php\n// psalm-tester: requires acme/x not-a-constraint\n// psalm-tester: needs php 8.4\n\$_ = 1;\n// psalm-tester: requires acme/x\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('Bad.php:2: malformed marker `// psalm-tester: requires acme/x not-a-constraint`: not a Composer version constraint', $out);
+        self::assertStringContainsString('Bad.php:3: malformed marker `// psalm-tester: needs php 8.4`: expected `psalm-tester: requires vendor/package [constraint]`', $out);
+        self::assertStringContainsString('Bad.php:5: malformed marker `// psalm-tester: requires acme/x`: a directive goes before the first statement.', $out);
+    }
+
     public function testManyErrorsOutsideTheSuitesFilesPrintABoundedSummary(): void
     {
         $files = ['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"];

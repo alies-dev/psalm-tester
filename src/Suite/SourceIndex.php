@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Suite;
 
+use Composer\Semver\VersionParser;
+
 /**
  * The expectations of one file, read from PHP tokens: `// error:` markers (comment tokens only;
  * `// error: A, B "text"` lists several, each taking its own issue)
@@ -14,7 +16,11 @@ namespace AliesDev\PsalmTester\Suite;
  * A trailing marker applies to its own line; a marker on a line of its own applies to the next
  * line of code, so stacked marker lines all apply to that line.
  *
+ * Directives, `// psalm-tester: requires vendor/package [constraint]` and
+ * `// psalm-tester: requires class Name`, are comment lines before the first statement.
+ *
  * @internal
+ * @psalm-type Requirement = array{line: int, kind: 'package'|'class', name: string, constraint: ?string}
  * @psalm-type Marker = array{line: int, type: string, text: ?string, offset: int, comment: string}
  * @psalm-type Site = array{offset: int, line: int, placeholder: ?int}
  * @psalm-type Malformed = array{line: int, comment: string, problem: string}
@@ -30,6 +36,7 @@ final readonly class SourceIndex
      * @param list<Site> $sites placeholder: offset of an `'?'` $expected argument
      * @param list<Malformed> $malformed
      * @param list<int> $strings lines naming Psalm\Testing\assertType in a string, a call Psalm may not analyse
+     * @param list<Requirement> $requirements
      */
     private function __construct(
         public string $contents,
@@ -37,6 +44,7 @@ final readonly class SourceIndex
         public array $sites,
         public array $malformed,
         public array $strings,
+        public array $requirements,
     ) {}
 
     public static function fromContents(string $contents): self
@@ -66,6 +74,8 @@ final readonly class SourceIndex
         $namespace = '';
         /** @var array{function: array<string, string>, class: array<string, string>} $imports lowercase alias => lowercase name */
         $imports = ['function' => [], 'class' => []];
+        $requirements = [];
+        $statements = false;
 
         foreach ($tokens as $i => $token) {
             $id = $token['id'];
@@ -88,6 +98,18 @@ final readonly class SourceIndex
             } elseif ($id === \T_USE && $depth === $useDepth && ($tokens[self::nextSignificant($tokens, $i) ?? $i]['text'] ?? '') !== '(') {
                 $imports = self::imports($tokens, $i, $imports);
             }
+
+            if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*psalm-tester:(.*)$/s', $token['text'], $match) === 1) {
+                $requirement = $statements ? 'a directive goes before the first statement' : self::parseRequirement(\trim($match[1]), $token['line']);
+
+                if (\is_string($requirement)) {
+                    $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => $requirement];
+                } else {
+                    $requirements[] = $requirement;
+                }
+            }
+
+            $statements = $statements || !\in_array($id, [\T_COMMENT, \T_DOC_COMMENT, \T_OPEN_TAG], true);
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*error:(.*)$/s', $token['text'], $match) === 1) {
                 $parsed = self::parseMarker(\trim($match[1]));
@@ -138,7 +160,7 @@ final readonly class SourceIndex
             $malformed[] = ['line' => $line, 'comment' => $marker['comment'], 'problem' => 'no line of code follows this marker'];
         }
 
-        return new self($contents, $markers, $sites, $malformed, $strings);
+        return new self($contents, $markers, $sites, $malformed, $strings, $requirements);
     }
 
     public function hasExpectations(): bool
@@ -156,6 +178,30 @@ final readonly class SourceIndex
         \usort($parts, static fn(string $a, string $b): int => \strlen(\trim($b)) <=> \strlen(\trim($a)));
 
         return \trim($parts[0] ?? '');
+    }
+
+    /**
+     * @return Requirement|string the requirement or what is wrong with the directive
+     */
+    private static function parseRequirement(string $directive, int $line): array|string
+    {
+        if (\preg_match('/^requires\s+class\s+\\\\?([A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\\\\[A-Za-z_\x80-\xff][\w\x80-\xff]*)*)$/', $directive, $match) === 1) {
+            return ['line' => $line, 'kind' => 'class', 'name' => $match[1], 'constraint' => null];
+        }
+
+        if (\preg_match('~^requires\s+([a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*)(?:\s+(.+))?$~', $directive, $match) !== 1) {
+            return 'expected `psalm-tester: requires vendor/package [constraint]` or `psalm-tester: requires class Name`';
+        }
+
+        $constraint = isset($match[2]) ? \trim($match[2]) : null;
+
+        try {
+            $constraint === null || (new VersionParser())->parseConstraints($constraint);
+        } catch (\UnexpectedValueException $e) {
+            return 'not a Composer version constraint: ' . $e->getMessage();
+        }
+
+        return ['line' => $line, 'kind' => 'package', 'name' => $match[1], 'constraint' => $constraint];
     }
 
     /**
