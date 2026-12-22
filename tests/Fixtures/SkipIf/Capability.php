@@ -40,6 +40,20 @@ final class Capability
         }
     }
 
+    public static function check(string $required, string $label = 'a class'): void
+    {
+        if (!\class_exists($required)) {
+            echo 'skip needs ' . $label;
+        }
+    }
+
+    public static function skipBelowSyntax(string $version): void
+    {
+        if (\version_compare(\PhpCsFixer\ConfigInterface::PHP_VERSION_SYNTAX_SUPPORTED, $version, '<')) {
+            echo 'skip needs syntax ' . $version;
+        }
+    }
+
     private static function enabled(): bool
     {
         if (!InstalledVersions::isInstalled(self::PACKAGE)) {

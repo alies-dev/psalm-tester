@@ -166,6 +166,16 @@ final class BlessTest extends SuiteTestCase
         self::assertSame($contents, \file_get_contents($fixture));
     }
 
+    public function testBlessKeepsAMessageThatIsZero(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => "<?php\n\n\$_ = example_zero(); // error: ?\n"]) . '/fixtures/Bless.php';
+
+        [$exitCode, $out, $err] = self::cli(['bless', $fixture]);
+
+        self::assertSame(0, $exitCode, $out . $err);
+        self::assertSame("<?php\n\n\$_ = example_zero(); // error: ExampleForbiddenCall \"0\"\n", \file_get_contents($fixture));
+    }
+
     public function testBlessWritesAListForSeveralIssuesOnALine(): void
     {
         $fixture = $this->exampleCopy(['fixtures/Bless.php' => "<?php\n\n\$_ = [example_forbidden(), example_forbidden()]; // error: ?\n"]) . '/fixtures/Bless.php';

@@ -371,7 +371,62 @@ final class RunTest extends SuiteTestCase
         self::assertSame(2, $exitCode, $out);
         self::assertStringContainsString('Bad.php:2: malformed marker `// psalm-tester: requires acme/x not-a-constraint`: not a Composer version constraint', $out);
         self::assertStringContainsString('Bad.php:3: malformed marker `// psalm-tester: needs php 8.4`: expected `psalm-tester: requires vendor/package [constraint]`', $out);
-        self::assertStringContainsString('Bad.php:5: malformed marker `// psalm-tester: requires acme/x`: a directive goes before the first statement.', $out);
+        self::assertStringContainsString('Bad.php:5: malformed marker `// psalm-tester: requires acme/x`: a directive goes before the first statement (after `declare(...);` if there is one).', $out);
+    }
+
+    public function testDirectivesGoInLineCommentsOfFixturesAfterAnyDeclare(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Declared.php' => "<?php declare(strict_types=1);\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n",
+            'fixtures/Block.php' => "<?php\n/* psalm-tester: requires acme/not-installed */\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+            'support/directive.php' => "<?php\n// psalm-tester: requires acme/not-installed\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Declared.php\n", $out);
+        self::assertStringContainsString('Block.php:2: malformed marker `/* psalm-tester: requires acme/not-installed */`: a directive is a `//` or `#` comment line, not a block comment.', $out);
+        self::assertStringContainsString('directive.php:2: a `requires` directive works in fixtures only; a support file is always analysed.', $out);
+    }
+
+    public function testASkippedFixtureStillFailsOnWhatItsSourceGetsWrong(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Placeholder.php' => "<?php\n// psalm-tester: requires acme/not-installed\nuse function Psalm\\Testing\\assertType;\n\$_ = example_forbidden(); // error: ?\nassertType('?', 1);\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('Placeholder.php:4: `// error: ?` is a placeholder: run psalm-tester bless where the fixture runs.', $out);
+        self::assertStringContainsString("Placeholder.php:5: assertType('?') is a placeholder: run psalm-tester bless where the fixture runs.", $out);
+
+        [$exitCode, , $err] = self::cli(['bless', $suite . '/fixtures/Placeholder.php']);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('Placeholder.php is skipped (requires acme/not-installed, which is not installed): bless needs it analysed', $err);
+    }
+
+    public function testRequirementsNeedTheProjectOfTheAnalysingPsalm(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Needs.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n"]);
+        // a Psalm binary of a Composer installation whose autoloader psalm-tester's process does not have
+        $other = $this->scratchDir();
+        \mkdir($other . '/vendor/bin', 0777, true);
+        \mkdir($other . '/vendor/composer');
+        \copy(self::ROOT . '/vendor/bin/psalm', $other . '/vendor/bin/psalm');
+        \file_put_contents($other . '/vendor/composer/installed.php', "<?php return ['versions' => ['vimeo/psalm' => ['version' => '7.45.2.0']]];\n");
+        $loose = $this->scratchDir() . '/psalm';
+        \copy(self::ROOT . '/vendor/bin/psalm', $loose);
+
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $other . '/vendor/bin/psalm', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString(\sprintf("The autoloader of %s/vendor is not loaded in psalm-tester's process (install psalm-tester in that project), so `requires` cannot be answered for it.", $other), $out);
+
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $loose, $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString($loose . ' is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $out);
     }
 
     public function testManyErrorsOutsideTheSuitesFilesPrintABoundedSummary(): void

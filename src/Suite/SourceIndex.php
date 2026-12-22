@@ -17,10 +17,12 @@ use Composer\Semver\VersionParser;
  * line of code, so stacked marker lines all apply to that line.
  *
  * Directives, `// psalm-tester: requires vendor/package [constraint]` and
- * `// psalm-tester: requires class Name`, are comment lines before the first statement.
+ * `// psalm-tester: requires class|interface|trait|enum Name`, are `//` or `#` comment lines before
+ * the first statement (`declare(...);` may come first); anywhere else, or in a block comment, they
+ * are malformed.
  *
  * @internal
- * @psalm-type Requirement = array{line: int, kind: 'package'|'class', name: string, constraint: ?string}
+ * @psalm-type Requirement = array{line: int, kind: 'package'|'class'|'interface'|'trait'|'enum', name: string, constraint: ?string}
  * @psalm-type Marker = array{line: int, type: string, text: ?string, offset: int, comment: string}
  * @psalm-type Site = array{offset: int, line: int, placeholder: ?int}
  * @psalm-type Malformed = array{line: int, comment: string, problem: string}
@@ -76,6 +78,7 @@ final readonly class SourceIndex
         $imports = ['function' => [], 'class' => []];
         $requirements = [];
         $statements = false;
+        $declare = false;
 
         foreach ($tokens as $i => $token) {
             $id = $token['id'];
@@ -100,7 +103,7 @@ final readonly class SourceIndex
             }
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*psalm-tester:(.*)$/s', $token['text'], $match) === 1) {
-                $requirement = $statements ? 'a directive goes before the first statement' : self::parseRequirement(\trim($match[1]), $token['line']);
+                $requirement = $statements || $declare ? 'a directive goes before the first statement (after `declare(...);` if there is one)' : self::parseRequirement(\trim($match[1]), $token['line']);
 
                 if (\is_string($requirement)) {
                     $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => $requirement];
@@ -109,7 +112,19 @@ final readonly class SourceIndex
                 }
             }
 
-            $statements = $statements || !\in_array($id, [\T_COMMENT, \T_DOC_COMMENT, \T_OPEN_TAG], true);
+            if (($id === \T_COMMENT || $id === \T_DOC_COMMENT) && \preg_match('/^\/\*\*?\s*psalm-tester:/', $token['text']) === 1) {
+                $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => 'a directive is a `//` or `#` comment line, not a block comment'];
+            }
+
+            // `declare(strict_types=1);` comes before directives may end; a declare block starts the code
+            if ($id === \T_DECLARE && !$statements) {
+                $declare = true;
+            } elseif ($declare && $id === null && ($token['text'] === ';' || $token['text'] === '{')) {
+                $declare = false;
+                $statements = $token['text'] === '{';
+            } elseif (!$declare) {
+                $statements = $statements || !\in_array($id, [\T_COMMENT, \T_DOC_COMMENT, \T_OPEN_TAG], true);
+            }
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*error:(.*)$/s', $token['text'], $match) === 1) {
                 $parsed = self::parseMarker(\trim($match[1]));
@@ -185,12 +200,15 @@ final readonly class SourceIndex
      */
     private static function parseRequirement(string $directive, int $line): array|string
     {
-        if (\preg_match('/^requires\s+class\s+\\\\?([A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\\\\[A-Za-z_\x80-\xff][\w\x80-\xff]*)*)$/', $directive, $match) === 1) {
-            return ['line' => $line, 'kind' => 'class', 'name' => $match[1], 'constraint' => null];
+        if (\preg_match('/^requires\s+(class|interface|trait|enum)\s+\\\\?([A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\\\\[A-Za-z_\x80-\xff][\w\x80-\xff]*)*)$/', $directive, $match) === 1) {
+            /** @var 'class'|'interface'|'trait'|'enum' $kind */
+            $kind = $match[1];
+
+            return ['line' => $line, 'kind' => $kind, 'name' => $match[2], 'constraint' => null];
         }
 
         if (\preg_match('~^requires\s+([a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*)(?:\s+(.+))?$~', $directive, $match) !== 1) {
-            return 'expected `psalm-tester: requires vendor/package [constraint]` or `psalm-tester: requires class Name`';
+            return 'expected `psalm-tester: requires vendor/package [constraint]` or `psalm-tester: requires class|interface|trait|enum Name`';
         }
 
         $constraint = isset($match[2]) ? \trim($match[2]) : null;

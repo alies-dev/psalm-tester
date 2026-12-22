@@ -291,13 +291,17 @@ acme_count('x');
   given, is a substring of the message and belongs to the type before it; it may hold commas. Each listed type takes
   one distinct issue of any severity. A plugin's
   issue types are accepted as written, so a misspelt one shows up as a marker nothing matched.
-- `// psalm-tester: requires vendor/package [constraint]` and `// psalm-tester: requires class Name` are directives,
-  comment lines before the first statement. When one does not hold, the fixture is `SKIPPED` with the reason: it is
-  not analysed (a copy of `psalm.xml` beside it ignores the file for that run; `psalm.xml` itself is never changed)
-  and does not fail. Packages and constraints are checked with Composer's runtime API (`InstalledVersions`,
-  `composer/semver`) and classes, interfaces, traits and enums through the autoloader of the project psalm-tester is
-  installed in. A suite whose fixtures are all skipped is unchecked, and a skipped fixture that still shows up in
-  Psalm's run fails the suite.
+- `// psalm-tester: requires vendor/package [constraint]` and `// psalm-tester: requires class|interface|trait|enum
+  Name` are directives: `//` or `#` comment lines of a fixture before its first statement (after
+  `declare(strict_types=1);` if it has one). In a block comment, after a statement or in a `support/` file they
+  fail. When one does not hold, the fixture is `SKIPPED` with the reason: it is not analysed (a copy of `psalm.xml`
+  beside it ignores the file for that run; `psalm.xml` itself is never changed) and does not fail, though its
+  malformed markers and placeholders still do. Requirements are answered for the Composer installation the
+  analysing Psalm (`--psalm`) belongs to: its `vendor/composer/installed.php` (with `composer/semver` for
+  constraints) and its autoloader, as `class_exists()`, `interface_exists()`, `trait_exists()` and `enum_exists()`
+  answer. That autoloader must be loaded in psalm-tester's process (psalm-tester installed in that project); when it
+  is not, or the Psalm binary is not in a Composer `vendor/`, a suite with requirements is unchecked. A suite whose
+  fixtures are all skipped is unchecked, and a skipped fixture that still shows up in Psalm's run fails the suite.
 - Any other error in the run fails the suite, in fixtures, in `support/` or anywhere else, including occurrences
   Psalm reports once for a group (Psalm 7.45 and later). Unexpected infos are shown and do not fail. A policy that
   fails the run without an issue, such as `minTypeCoverage`, fails the suite too.
@@ -335,9 +339,10 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
   class in `vendor/`, say) fail the suite and are summed up in one line per issue type and place (a Composer package
   `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. `--psalm=PATH`
-  picks the Psalm binary (default: `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every
-  fixture and every issue, with its message. A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
-  edited, added or removed meanwhile leaves the suite unchecked.
+  picks the Psalm binary (default: `vendor/bin/psalm`; `requires` directives are answered for its Composer
+  installation), `--format=json` prints the verdict and reasons of every fixture and every issue, with its message.
+  A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again
+  after it ends: a file edited, added or removed meanwhile leaves the suite unchecked.
 - `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the issues on that
   line no other marker takes (a list when there are several), prints the diff, writes the files and reruns the suite. It writes nothing under a
   CI provider (`GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TF_BUILD`, `JENKINS_URL`, `TEAMCITY_VERSION`,
@@ -359,11 +364,15 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   reported (once Psalm reports such an issue at the class itself it comes back in the fixture), and
   `<ClassMustBeFinal errorLevel="suppress"/>` under `issueHandlers`, an issue project mode reports for fixture classes
   and file arguments never did. migrate says so; remove either to test it. A `psalm.xml` already in the suite
-  directory is never changed. A `--SKIPIF--` script becomes `// psalm-tester: requires` directives when migrate can
-  read it without running it: tests of `class_exists()` and its kin, `InstalledVersions::isInstalled()` and
-  `::satisfies()`, and `version_compare()` of a package's class constant (such as `Application::VERSION`), also inside
-  static helper methods it finds through the project's autoloader. A fixture skipped where migrate runs is migrated
-  only if it needs no run (no `on line %d`, no `%a` or `%A`), and keeps its `@psalm-check-type` tags. Fixtures with
+  directory is never changed (a ClassMustBeFinal handler the config sets is kept, and migrate names those suites).
+  A `--SKIPIF--` script becomes `// psalm-tester: requires` directives when migrate can read it without running it,
+  and only when they skip exactly when the script would: an include of `.../vendor/autoload.php`, output that starts
+  with "skip", `class_exists()`, `interface_exists()`, `trait_exists()` and `enum_exists()` with autoloading,
+  `InstalledVersions::isInstalled()` (development packages included) and `::satisfies()`, and `version_compare()` of
+  a package's class constant that holds its installed release (such as `Application::VERSION`; with a version of
+  fewer than three numbers only `<` and `>=`), also inside static helper methods it finds through the project's
+  autoloader, with arguments by position or name. migrate never runs a `--SKIPIF--` script. A fixture skipped where migrate runs is migrated
+  only if it needs no run (no `on line %d`, no `%a`, `%A` or `%r`), and keeps its `@psalm-check-type` tags. Fixtures with
   any other `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on a line no marker
   can address (inside a string, a comment or inline HTML) or output that is not an issue line are listed and left
   out.
@@ -371,8 +380,9 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   Two conversions take evidence from Psalm (`--psalm=PATH` picks the binary). Fixtures with `--EXPECTF--` or a
   `@psalm-check-type` docblock first run the way 0.4 ran them; one that does not pass there, or whose run reports another
   number of issues than it expects (a `%a` or `%A` absorbed some), is left out. An issue `on line %d` gets the line of
-  the one issue of that run with its type and a matching message (identical expectations take as many matching issues
-  together); otherwise the fixture is left out. Each
+  the one issue of that run with its type and a matching message, after each expectation with a fixed line took the
+  issue on its line (identical expectations take as many matching issues together); otherwise the fixture is left
+  out. Each
   `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);`
   where Psalm checks the tag (after the statement the docblock belongs to, a function declaration included; at the
   docblock before a `return` or `throw` and at the end of a block), without moving a line. Migrate then runs the new

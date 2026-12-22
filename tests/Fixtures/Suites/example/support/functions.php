@@ -14,6 +14,12 @@ function example_forbidden(): int
     return 0;
 }
 
+/** @psalm-pure */
+function example_zero(): int
+{
+    return 0;
+}
+
 /**
  * @psalm-pure
  * @psalm-taint-source input

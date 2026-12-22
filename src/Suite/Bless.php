@@ -76,7 +76,9 @@ final readonly class Bless
             }
 
             foreach ($result->files as $file => $fileResult) {
-                if (isset($named[$file])) {
+                if (isset($named[$file]) && $fileResult->skipped !== null) {
+                    $problems[] = \sprintf('%s is skipped (%s): bless needs it analysed', $this->cli->relative($file), $fileResult->skipped);
+                } elseif (isset($named[$file])) {
                     $analysed[$file] = $fileResult->index->contents;
                     $edits[$file] = $this->edits($fileResult, $result->evidence->witnesses[$file] ?? [], $problems);
                 }
@@ -175,7 +177,12 @@ final readonly class Bless
             }
 
             // several issues on the line: one list, each item taking its own issue
-            $items = \array_map(static fn(ReportedIssue $issue): array => [$issue->type, SourceIndex::markerText($issue->message) ?: null], $candidates);
+            $items = \array_map(static function (ReportedIssue $issue): array {
+                $text = SourceIndex::markerText($issue->message);
+
+                // "0" is a message too
+                return [$issue->type, $text === '' ? null : $text];
+            }, $candidates);
             $comment = (\str_starts_with($marker['comment'], '#') ? '#' : '//') . ' error: ' . SourceIndex::markerList($items);
             $read = \array_map(static fn(array $item): array => [$item['type'], $item['text']], SourceIndex::fromContents("<?php\n0; " . $comment . "\n")->markers);
 

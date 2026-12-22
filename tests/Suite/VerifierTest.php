@@ -6,6 +6,7 @@ namespace AliesDev\PsalmTester\Tests\Suite;
 
 use AliesDev\PsalmTester\Suite\Evidence;
 use AliesDev\PsalmTester\Suite\ReportedIssue;
+use AliesDev\PsalmTester\Suite\SourceIndex;
 use AliesDev\PsalmTester\Suite\Suite;
 use AliesDev\PsalmTester\Suite\Verdict;
 use AliesDev\PsalmTester\Suite\Verifier;
@@ -48,6 +49,22 @@ final class VerifierTest extends SuiteTestCase
         $result = (new Verifier($suite->directory))->verify($suite, $this->evidence($suite, []), $suite->snapshot(), [], [$file => 'requires acme/missing, which is not installed']);
 
         self::assertSame(Verdict::Skipped, $result->files[$file]->verdict());
+        self::assertContains(
+            ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
+            $result->problems,
+        );
+    }
+
+    public function testAnUnconfirmedCallInASkippedFixtureFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\n\\Psalm\\Testing\\assertType('int', 1);\n");
+        $file = $suite->fixtures[0];
+        $offset = SourceIndex::fromContents((string) \file_get_contents($file))->sites[0]['offset'];
+        // analysed in a recording pass whose witness was dropped: no completion, witness or issue
+        $evidence = new Evidence(null, [], '', ['Example\Plugin'], [], [], [], [$file => [$offset => true]]);
+
+        $result = (new Verifier($suite->directory))->verify($suite, $evidence, $suite->snapshot(), [], [$file => 'requires acme/missing, which is not installed']);
+
         self::assertContains(
             ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
             $result->problems,

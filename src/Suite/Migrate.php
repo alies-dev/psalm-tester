@@ -61,6 +61,7 @@ final readonly class Migrate
         }
 
         $suiteDir = \rtrim($this->absolute($suiteDir), '/');
+        $runtime = null;
         $groups = [];
         $skipped = [];
         $parsed = [];
@@ -69,7 +70,7 @@ final readonly class Migrate
             $relative = \substr($phpt, \strlen($phptDir) + 1);
 
             try {
-                $parsed[$relative] = $this->parse($phpt, $defaultConfig);
+                $parsed[$relative] = $this->parse($phpt, $defaultConfig, $runtime ??= self::runtime($psalm));
             } catch (\DomainException $e) {
                 $skipped[$e->getMessage()][] = $relative;
             }
@@ -99,6 +100,7 @@ final readonly class Migrate
         $requiring = 0;
         $skippedHere = 0;
         $generated = false;
+        $ownHandler = [];
         $failures = [];
 
         foreach ($groups as $key => $group) {
@@ -163,6 +165,10 @@ final readonly class Migrate
             $migrated += \count($written) - $deleted;
             $suites[] = $dir;
             $generated = $generated || $newConfig;
+
+            if ($newConfig && self::classMustBeFinalHandler(self::configRoot($group['config'])) !== null) {
+                $ownHandler[] = $dir;
+            }
         }
 
         \ksort($skipped);
@@ -176,6 +182,10 @@ final readonly class Migrate
 
         if ($generated) {
             $report .= "The psalm.xml files written suppress ClassMustBeFinal and set hideExternalErrors=\"true\", as 0.4's file arguments did; remove them to test either.\n";
+        }
+
+        if ($ownHandler !== []) {
+            $report .= \sprintf("These keep the ClassMustBeFinal handler their config sets: %s\n", \implode(', ', $ownHandler));
         }
 
         foreach ($skipped as $reason => $files) {
@@ -217,7 +227,7 @@ final readonly class Migrate
      * @return Parsed
      * @throws \DomainException naming what cannot be represented
      */
-    private function parse(string $phpt, string $defaultConfig): array
+    private function parse(string $phpt, string $defaultConfig, ProjectRuntime|string $runtime): array
     {
         $raw = @\file_get_contents($phpt);
 
@@ -249,14 +259,18 @@ final readonly class Migrate
         }
 
         // --SKIPIF-- becomes `requires` directives, when it reads as them
-        $directives = isset($sections['SKIPIF']) ? SkipIfScript::directives($sections['SKIPIF'][0]) : [];
+        if (isset($sections['SKIPIF']) && \is_string($runtime)) {
+            throw new \DomainException('--SKIPIF-- cannot be read: ' . $runtime);
+        }
+
+        $directives = isset($sections['SKIPIF']) && !\is_string($runtime) ? SkipIfScript::directives($sections['SKIPIF'][0], $runtime) : [];
         $index = SourceIndex::fromContents("<?php\n" . \implode('', \array_map(static fn(string $directive): string => '// psalm-tester: ' . $directive . "\n", $directives)));
 
         if ($index->malformed !== []) {
             throw new \DomainException('--SKIPIF-- gives a requirement a directive cannot hold: ' . $index->malformed[0]['problem']);
         }
 
-        $unmet = Requirements::unmet($index->requirements);
+        $unmet = \is_string($runtime) ? null : Requirements::unmet($index->requirements, $runtime);
 
         $expected = [];
         // Every --EXPECTF-- runs: a %a or %A can absorb issues, which only the issue count of a run shows.
@@ -303,8 +317,21 @@ final readonly class Migrate
             'run' => $run && $unmet === null,
             'directives' => $directives,
             'unmet' => $unmet,
-            'absorbs' => isset($sections['EXPECTF']) && \preg_match('/(?<!%)%[aA]/', $expectation) === 1,
+            // %a, %A or a raw %r...%r may span issues; `%%` is a literal percent
+            'absorbs' => isset($sections['EXPECTF']) && \preg_match('/%[aAr]/', \str_replace('%%', '', $expectation)) === 1,
         ];
+    }
+
+    /**
+     * The project of the analysing Psalm, or why there is none.
+     */
+    private static function runtime(string $psalm): ProjectRuntime|string
+    {
+        try {
+            return ProjectRuntime::ofPsalm($psalm);
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
     }
 
     /**
@@ -319,7 +346,9 @@ final readonly class Migrate
 
         foreach ($parsed as $relative => $fixture) {
             if ($fixture['run']) {
-                $phpts[$relative] = Phpt::fromFile($fixture['phpt']);
+                $phpt = Phpt::fromFile($fixture['phpt']);
+                // never run a --SKIPIF-- script: its directives decided that the fixture runs here
+                $phpts[$relative] = new Phpt($phpt->code, $phpt->expectation, $phpt->arguments, $phpt->codeFirstLine, null, $phpt->xfail, $phpt->path, $phpt->conflicts);
             }
         }
 
@@ -411,10 +440,11 @@ final readonly class Migrate
     }
 
     /**
-     * The lines of the `on line %d` expectations. Identical expectations (same type and pattern) form
-     * a group, and a group of n takes the n original issues that match it, as long as no other group
-     * matches any of them: which identical expectation takes which issue makes no difference to the
-     * markers. Any other count, or an issue two groups match, is flagged.
+     * The lines of the `on line %d` expectations. Each expectation with a fixed line takes an issue on
+     * that line it matches first. Identical expectations (same type and pattern) form a group, and a
+     * group of n takes the n other original issues that match it, as long as no other group matches
+     * any of them: which identical expectation takes which issue makes no difference to the markers.
+     * Any other count, or an issue two groups match, is flagged.
      *
      * @param list<Expected> $expected
      * @param list<Issue> $issues
@@ -432,12 +462,30 @@ final readonly class Migrate
         }
 
         $lines = [];
+        $fixed = [];
         $claimed = [];
+
+        // a fixed-line expectation takes its issue first, so no group can take it
+        foreach ($expected as $expectation) {
+            if ($expectation['line'] === null) {
+                continue;
+            }
+
+            foreach ($issues as $i => $issue) {
+                if (!isset($fixed[$i]) && $issue->line === $expectation['line'] && $issue->type === $expectation['type'] && self::matches($expectation['message'], $issue->message)) {
+                    $fixed[$i] = true;
+
+                    break;
+                }
+            }
+        }
 
         foreach ($groups as $members) {
             $first = $expected[$members[0]];
-            $candidates = \array_keys(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $first['type'] && self::matches($first['message'], $issue->message)));
+            $matching = \array_keys(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $first['type'] && self::matches($first['message'], $issue->message)));
+            $candidates = \array_values(\array_filter($matching, static fn(int $i): bool => !isset($fixed[$i])));
 
+            // another group matching one of them could pair differently: not provable
             if (\count($candidates) !== \count($members) || \array_intersect_key($claimed, \array_flip($candidates)) !== []) {
                 throw new \DomainException(\sprintf(
                     'an issue `on line %%d` that %s issue of the original run matches',
@@ -583,9 +631,10 @@ final readonly class Migrate
     {
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
-        $skipped = Requirements::skipped($suite, $sources);
+        $skipped = Requirements::skipped($suite, $sources, $psalm);
+        $evidence = \is_string($skipped) ? new Evidence($skipped) : (new PolyfillProducer($psalm, $this->cwd))->produce($suite, \array_keys($skipped));
 
-        return (new Verifier($this->cwd))->verify($suite, (new PolyfillProducer($psalm, $this->cwd))->produce($suite, \array_keys($skipped)), $sources, [], $skipped);
+        return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], \is_string($skipped) ? [] : $skipped);
     }
 
     /**
@@ -697,7 +746,7 @@ final readonly class Migrate
 
         $config = $defaultConfig;
         $taint = false;
-        $words = [];
+        $named = false;
 
         for ($i = 0, $count = \count($tokens); $i < $count; ++$i) {
             $token = $tokens[$i];
@@ -709,7 +758,6 @@ final readonly class Migrate
             // a property of the suite: runTaintAnalysis="true" in its psalm.xml
             if ($token === '--taint-analysis') {
                 $taint = true;
-                $words[] = $token;
 
                 continue;
             }
@@ -718,7 +766,7 @@ final readonly class Migrate
                 $path = $match[1] ?? $tokens[++$i];
                 $real = \realpath($this->absolute($path));
                 $config = $real !== false ? $real : throw new \DomainException(\sprintf('--ARGS-- names a config that does not exist (%s)', $path));
-                $words[] = '--config=' . $config;
+                $named = true;
 
                 continue;
             }
@@ -726,8 +774,8 @@ final readonly class Migrate
             throw new \DomainException(\sprintf('--ARGS-- %s has no suite equivalent', $token));
         }
 
-        // one group per config and taint, whatever else the arguments hold that the runner implies
-        return [\implode("\0", $words), $config, $taint];
+        // one group per config and taint, in any order and whatever arguments the runner implies
+        return [\implode("\0", \array_filter([$named ? '--config=' . $config : '', $taint ? '--taint-analysis' : ''])), $config, $taint];
     }
 
     /**
@@ -853,6 +901,28 @@ final readonly class Migrate
         return $parts[0] ?? '';
     }
 
+    private static function configRoot(string $config): ?\DOMElement
+    {
+        $dom = new \DOMDocument();
+
+        return @$dom->load($config) ? $dom->documentElement : null;
+    }
+
+    private static function classMustBeFinalHandler(?\DOMElement $root): ?\DOMElement
+    {
+        foreach ($root?->childNodes ?? [] as $section) {
+            if ($section instanceof \DOMElement && $section->localName === 'issueHandlers') {
+                foreach ($section->childNodes as $handler) {
+                    if ($handler instanceof \DOMElement && $handler->localName === 'ClassMustBeFinal') {
+                        return $handler;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
     private function suiteConfig(string $config, string $suiteDir, bool $taint): string
     {
         $dom = new \DOMDocument();
@@ -924,13 +994,8 @@ final readonly class Migrate
             $root->append('    ', $handlers, "\n");
         }
 
-        $handled = false;
-
-        foreach ($handlers->childNodes as $child) {
-            $handled = $handled || ($child instanceof \DOMElement && $child->localName === 'ClassMustBeFinal');
-        }
-
-        if (!$handled) {
+        // a handler the config sets for it stays as the user wrote it
+        if (self::classMustBeFinalHandler($root) === null) {
             $handler = $element('ClassMustBeFinal');
             $handler->setAttribute('errorLevel', 'suppress');
             $handlers->append('    ', $handler, "\n    ");

@@ -34,13 +34,14 @@ final class Hooks implements FunctionReturnTypeProviderInterface, AfterFunctionC
             throw new \RuntimeException('The example plugin crashes on example_crash().');
         }
 
-        if ($event->getFunctionId() !== 'example_forbidden') {
+        if ($event->getFunctionId() !== 'example_forbidden' && $event->getFunctionId() !== 'example_zero') {
             return;
         }
 
         $source = $event->getStatementsSource();
         IssueBuffer::maybeAdd(
-            new ExampleForbiddenCall('example_forbidden() must not be called', new CodeLocation($source, $event->getExpr())),
+            // a message that is "0", which is falsy in PHP
+            new ExampleForbiddenCall($event->getFunctionId() === 'example_zero' ? '0' : 'example_forbidden() must not be called', new CodeLocation($source, $event->getExpr())),
             $source->getSuppressedIssues(),
         );
     }

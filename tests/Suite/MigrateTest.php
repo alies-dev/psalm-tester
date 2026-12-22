@@ -187,6 +187,83 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("  PASS       fixtures/Met.php\n  SKIPPED    fixtures/Unmet.php\n             requires acme/missing, which is not installed\n", $out);
     }
 
+    public function testMigrateNeverRunsASkipifScript(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        // run as a script it skips (no autoloader, so no Psalm\Config); read, it requires a class that exists
+        \file_put_contents($dir . '/phpt/A.phpt', "--SKIPIF--\n<?php if (!class_exists(\\Psalm\\Config::class)) { echo 'skip'; }\n--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\n", $out);
+        self::assertSame("<?php\n// psalm-tester: requires class Psalm\\Config\n\$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n", \file_get_contents($dir . '/suite/fixtures/A.php'));
+    }
+
+    public function testASkippedHereFixtureWhoseExpectationMaySpanIssuesIsLeftOut(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        $skipif = "--SKIPIF--\n<?php if (!\\Composer\\InstalledVersions::isInstalled('acme/missing')) { echo 'skip'; }\n--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\n";
+        // `%%` is a literal percent, then %A; a raw regex runs with the s modifier
+        \file_put_contents($dir . '/phpt/Percent.phpt', $skipif . "ExampleForbiddenCall on line 5: 100%%%A\n");
+        \file_put_contents($dir . '/phpt/Regex.phpt', $skipif . "ExampleForbiddenCall on line 5: %r.*%r\n");
+        \file_put_contents($dir . '/phpt/Plain.phpt', $skipif . "ExampleForbiddenCall on line 5: 100%%%s\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\n", $out);
+        self::assertStringContainsString("Not migrated, --EXPECTF-- needs a run to place its issues, and the fixture is skipped here (requires acme/missing, which is not installed): migrate where it runs (2):\n  Percent.phpt\n  Regex.phpt", $out);
+    }
+
+    public function testTheOrderOfArgumentsMakesNoOtherSuite(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+
+        foreach (['A' => '--taint-analysis --config=tests/Fixtures/Migrate/migrate.xml', 'B' => '--config=tests/Fixtures/Migrate/migrate.xml --taint-analysis'] as $name => $arguments) {
+            \file_put_contents($dir . '/phpt/' . $name . '.phpt', "--ARGS--\n{$arguments}\n--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 5: example_forbidden() must not be called\n");
+        }
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 2 fixtures into 1 suites: {$dir}/suite-migrate-taint\n", $out);
+    }
+
+    public function testClassMustBeFinalIsSuppressedUnlessTheConfigHandlesIt(): void
+    {
+        $dir = $this->scratchDir();
+        $config = (string) \file_get_contents('tests/Fixtures/Migrate/migrate.xml');
+        $with = static fn(string $handlers): string => \str_replace('</psalm>', "    <issueHandlers>\n        {$handlers}\n    </issueHandlers>\n</psalm>", $config);
+        \file_put_contents('tests/Fixtures/Migrate/other-handler.xml', $with('<MixedAssignment errorLevel="info"/>'));
+        \file_put_contents('tests/Fixtures/Migrate/own-handler.xml', $with('<ClassMustBeFinal errorLevel="error"/>'));
+
+        try {
+            \mkdir($dir . '/phpt');
+
+            foreach (['Other' => 'other-handler', 'Own' => 'own-handler'] as $name => $file) {
+                \file_put_contents($dir . '/phpt/' . $name . '.phpt', "--ARGS--\n--config=tests/Fixtures/Migrate/{$file}.xml\n--FILE--\n<?php\n--EXPECT--\n");
+            }
+
+            [$exitCode, $out] = self::cli(['migrate', $dir . '/phpt', $dir . '/suite']);
+        } finally {
+            \unlink('tests/Fixtures/Migrate/other-handler.xml');
+            \unlink('tests/Fixtures/Migrate/own-handler.xml');
+        }
+
+        self::assertSame(0, $exitCode, $out);
+        $other = (string) \file_get_contents($dir . '/suite-other-handler/psalm.xml');
+        $own = (string) \file_get_contents($dir . '/suite-own-handler/psalm.xml');
+        self::assertStringContainsString('<MixedAssignment errorLevel="info"/>', $other);
+        self::assertStringContainsString('<ClassMustBeFinal errorLevel="suppress"/>', $other);
+        self::assertStringContainsString('<ClassMustBeFinal errorLevel="error"/>', $own);
+        self::assertStringNotContainsString('<ClassMustBeFinal errorLevel="suppress"/>', $own);
+        self::assertStringContainsString("These keep the ClassMustBeFinal handler their config sets: {$dir}/suite-own-handler\n", $out);
+    }
+
     public function testIdenticalExpectationsTakeTheIssuesTheyMatchTogether(): void
     {
         $dir = $this->scratchDir();
@@ -199,12 +276,12 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
 
         self::assertSame(0, $exitCode, $out);
-        self::assertStringContainsString("Migrated 2 fixtures into 1 suites: {$dir}/suite\n", $out);
+        self::assertStringContainsString("Migrated 3 fixtures into 1 suites: {$dir}/suite\n", $out);
         $marker = '// error: ExampleForbiddenCall "example_forbidden() must not be called"';
         self::assertSame("<?php\n\$_ = example_forbidden(); {$marker}\n\$_ = example_forbidden(); {$marker}\n", \file_get_contents($dir . '/suite/fixtures/TwoLines.php'));
         self::assertSame("<?php\n\$_ = example_forbidden(); \$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\", ExampleForbiddenCall \"example_forbidden() must not be called\"\n", \file_get_contents($dir . '/suite/fixtures/OneLine.php'));
-        // the fixed-line expectation's issue matches the group's pattern too: three issues for two
-        self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (1):\n  ThreeOfTwo.phpt", $out);
+        // the fixed-line expectation takes the issue on its line first, the group the other two
+        self::assertSame("<?php\n\$_ = example_forbidden(); {$marker}\n\$_ = example_forbidden(); {$marker}\n\$_ = example_forbidden(); {$marker}\n", \file_get_contents($dir . '/suite/fixtures/ThreeOfTwo.php'));
 
         [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
 

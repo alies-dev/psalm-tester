@@ -94,10 +94,10 @@ final readonly class Verifier
             $index = SourceIndex::fromContents($sources[$file] ?? '');
 
             if (isset($skipped[$file])) {
-                $files[$file] = new FileResult($file, false, $index, [], [], [], [], [], $skipped[$file]);
+                $files[$file] = new FileResult($file, false, $index, [], $this->sourceFailures($file, $index), [], [], [], $skipped[$file]);
 
                 // fail closed: a fixture left out must leave no trace in the run
-                if (isset($evidence->completed[$file]) || isset($evidence->witnesses[$file]) || isset($issuesByFile[$file])) {
+                if (isset($evidence->completed[$file]) || isset($evidence->witnesses[$file]) || isset($evidence->unconfirmed[$file]) || isset($issuesByFile[$file])) {
                     $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('%s is skipped (%s), yet Psalm analysed it.', $this->relative($file), $skipped[$file])];
                 }
 
@@ -127,6 +127,40 @@ final readonly class Verifier
         }
 
         return new SuiteResult($suite, $evidence, $files, $problems, $notes);
+    }
+
+    /**
+     * What is wrong with a skipped fixture whatever runs it: malformed markers and directives,
+     * placeholders and calls psalm-tester cannot read.
+     *
+     * @return list<string>
+     */
+    private function sourceFailures(string $file, SourceIndex $index): array
+    {
+        $at = fn(int $line): string => $this->relative($file) . ':' . $line;
+        $failures = [];
+
+        foreach ($index->malformed as $malformed) {
+            $failures[] = \sprintf('%s: malformed marker `%s`: %s.', $at($malformed['line']), \trim($malformed['comment']), $malformed['problem']);
+        }
+
+        foreach ($index->strings as $line) {
+            $failures[] = \sprintf('%s: Psalm\\Testing\\assertType named in a string checks nothing (Psalm may not analyse such a call): call it by name.', $at($line));
+        }
+
+        foreach ($index->markers as $marker) {
+            if ($marker['type'] === SourceIndex::PLACEHOLDER) {
+                $failures[] = \sprintf('%s: `// error: ?` is a placeholder: run psalm-tester bless where the fixture runs.', $at($marker['line']));
+            }
+        }
+
+        foreach ($index->sites as $site) {
+            if ($site['placeholder'] !== null) {
+                $failures[] = \sprintf("%s: assertType('?') is a placeholder: run psalm-tester bless where the fixture runs.", $at($site['line']));
+            }
+        }
+
+        return $failures;
     }
 
     public function relative(string $path): string
@@ -159,6 +193,10 @@ final readonly class Verifier
 
         foreach ($index->malformed as $malformed) {
             $failures[] = \sprintf('%s: malformed marker `%s`: %s.', $at($malformed['line']), \trim($malformed['comment']), $malformed['problem']);
+        }
+
+        foreach ($support ? $index->requirements : [] as $requirement) {
+            $failures[] = \sprintf('%s: a `requires` directive works in fixtures only; a support file is always analysed.', $at($requirement['line']));
         }
 
         if ($evidence->failure === null && isset($evidence->completed[$file])) {
