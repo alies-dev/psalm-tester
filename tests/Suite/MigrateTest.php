@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Tests\Suite;
 
+use PHPUnit\Framework\Attributes\DataProvider;
+
 final class MigrateTest extends SuiteTestCase
 {
     public function testMigratedFixturesPassAndTheRestIsReported(): void
@@ -66,7 +68,18 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString('errorLevel="1"', (string) \file_get_contents($dir . '/out/default-psalm-3/psalm.xml'));
     }
 
-    public function testPathsOfAConfigResolvedFromTheCurrentDirectoryResolveFromTheSuite(): void
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function resolveFromCurrentDirectory(): iterable
+    {
+        yield 'false' => ['false'];
+
+        yield '0' => ['0'];
+    }
+
+    #[DataProvider('resolveFromCurrentDirectory')]
+    public function testPathsOfAConfigResolvedFromTheCurrentDirectoryResolveFromTheSuite(string $value): void
     {
         $dir = $this->scratchDir();
         \mkdir($dir . '/config');
@@ -75,7 +88,7 @@ final class MigrateTest extends SuiteTestCase
         \copy(self::EXAMPLE . '/support/functions.php', $dir . '/suite/support/functions.php');
         \file_put_contents($dir . '/config/psalm.xml', \str_replace(
             ['<psalm', '</plugins>'],
-            ['<psalm resolveFromConfigFile="false"', '</plugins><stubs><file name="tests/Fixtures/Migrate/resolved.phpstub"/></stubs>'],
+            ['<psalm resolveFromConfigFile="' . $value . '"', '</plugins><stubs><file name="tests/Fixtures/Migrate/resolved.phpstub"/></stubs>'],
             (string) \file_get_contents(self::EXAMPLE . '/psalm.xml'),
         ));
         \file_put_contents($dir . '/phpt/Resolved.phpt', "--FILE--\n<?php\n\n\$_ = resolved_answer();\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 5: example_forbidden() must not be called\n");
@@ -88,5 +101,29 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
 
         self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testAnUnreadableSuiteConfigIsNeverUsed(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \mkdir($dir . '/suite');
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n--EXPECT--\n");
+        \file_put_contents($dir . '/suite/psalm.xml', '<psalm/>');
+        \chmod($dir . '/suite/psalm.xml', 0);
+
+        try {
+            if (\is_readable($dir . '/suite/psalm.xml')) {
+                self::markTestSkipped('This user can read a file without permissions.');
+            }
+
+            [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Suites/example/psalm.xml', $dir . '/phpt', $dir . '/suite']);
+        } finally {
+            \chmod($dir . '/suite/psalm.xml', 0644);
+        }
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString(\sprintf("Not migrated, %s/suite/psalm.xml exists and is unreadable or not the config these fixtures ran with (1):\n  A.phpt", $dir), $out);
+        self::assertFileDoesNotExist($dir . '/suite/fixtures/A.php');
     }
 }

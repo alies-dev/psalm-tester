@@ -72,7 +72,7 @@ final readonly class Migrate
             $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $used);
 
             if ($dir === null) {
-                $skipped[\sprintf('%s/psalm.xml exists and is not the config these fixtures ran with', $suiteDir)] = \array_keys($group['fixtures']);
+                $skipped[\sprintf('%s/psalm.xml exists and is unreadable or not the config these fixtures ran with', $suiteDir)] = \array_keys($group['fixtures']);
 
                 continue;
             }
@@ -120,8 +120,8 @@ final readonly class Migrate
 
     /**
      * The suite directory of one --ARGS-- group: SUITE_DIR for fixtures without --ARGS--, else
-     * SUITE_DIR-<config name>, numbered from 2 when another group or another config has it. Null when
-     * SUITE_DIR already holds a different config.
+     * SUITE_DIR-<config name>, numbered from 2 when another group or another config has it. A config
+     * on disk that cannot be read counts as another config. Null when SUITE_DIR already holds one.
      *
      * @param array<string, true> $used
      */
@@ -131,9 +131,9 @@ final readonly class Migrate
 
         for ($n = 1; ; ++$n) {
             $dir = $n === 1 ? $base : $base . '-' . $n;
-            $existing = @\file_get_contents($dir . '/psalm.xml');
+            $existing = \file_exists($dir . '/psalm.xml') ? @\file_get_contents($dir . '/psalm.xml') : null;
 
-            if (!isset($used[$dir]) && ($existing === false || $existing === $this->suiteConfig($config, $dir))) {
+            if (!isset($used[$dir]) && ($existing === null || $existing === $this->suiteConfig($config, $dir))) {
                 return $dir;
             }
 
@@ -364,9 +364,10 @@ final readonly class Migrate
         $dom->preserveWhiteSpace = true;
         $dom->load($config);
         $root = $dom->documentElement ?? throw new \RuntimeException(\sprintf('%s has no root element.', $config));
-        // With resolveFromConfigFile="false" Psalm read the config's paths from the directory 0.4 ran
+        // With resolveFromConfigFile off Psalm read the config's paths from the directory 0.4 ran
         // in; the suite's config resolves every path from its own directory.
-        $from = $root->getAttribute('resolveFromConfigFile') === 'false' ? $this->cwd : \dirname($config);
+        // Psalm reads a boolean attribute as true only for "true" and "1".
+        $from = $root->hasAttribute('resolveFromConfigFile') && !\in_array($root->getAttribute('resolveFromConfigFile'), ['true', '1'], true) ? $this->cwd : \dirname($config);
         $root->removeAttribute('resolveFromConfigFile');
 
         // 0.4 passed the fixtures as file arguments, where Psalm never looks for unused code; a suite
