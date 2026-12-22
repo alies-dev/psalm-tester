@@ -5,17 +5,15 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 use Composer\Autoload\ClassLoader;
-use Composer\Semver\VersionParser;
 
 /**
- * The Composer installation the analysing Psalm belongs to: its packages (from its
- * vendor/composer/installed.php, as Composer's InstalledVersions reads them) and its autoloader,
- * which must be registered in this process (psalm-tester installed in that project). Requirements
- * are answered here, so they describe what that Psalm analyses with, never psalm-tester's own
- * installation.
+ * The Composer installation the analysing Psalm belongs to, read as data: its packages
+ * (vendor/composer/installed.php) and its class map, to find a class's file without loading it.
+ * Requirements are evaluated against it in a child process (Requirements), never in psalm-tester's
+ * own process.
  *
  * @internal
- * @psalm-type Installed = array{versions: array<string, array{pretty_version?: string, version?: string, reference?: ?string, install_path?: string, dev_requirement?: bool, aliases?: list<string>, replaced?: list<string>, provided?: list<string>}>}
+ * @psalm-type Installed = array{versions: array<string, array{pretty_version?: string, install_path?: string}>}
  */
 final readonly class ProjectRuntime
 {
@@ -23,68 +21,31 @@ final readonly class ProjectRuntime
      * @param Installed $installed
      */
     private function __construct(
+        public string $vendor,
         private array $installed,
         private ClassLoader $loader,
     ) {}
 
     /**
+     * The vendor directory of vendor/bin/psalm (Composer's proxy) or vendor/vimeo/psalm/psalm, read
+     * from the path as given first (a symlinked path repository resolves elsewhere), then from its real path.
+     *
      * @throws \RuntimeException naming why the Psalm binary has no project to answer for
      */
     public static function ofPsalm(string $psalm): self
     {
         $real = \realpath($psalm);
-        $directory = $real === false ? \dirname($psalm) : \dirname($real);
-        // vendor/bin/psalm (Composer's proxy) or vendor/vimeo/psalm/psalm
-        $vendor = \basename($directory) === 'bin' ? \dirname($directory) : \dirname($directory, 2);
-        $installed = $vendor . '/composer/installed.php';
 
-        if (!\is_file($installed)) {
-            throw new \RuntimeException(\sprintf('%s is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $psalm));
-        }
+        foreach (\array_unique([$psalm, $real === false ? $psalm : $real]) as $path) {
+            $directory = \dirname($path);
+            $vendor = \basename($directory) === 'bin' ? \dirname($directory) : \dirname($directory, 2);
 
-        /** @var mixed $data Composer's own data file */
-        $data = require $installed;
-
-        if (!\is_array($data) || !\is_array($data['versions'] ?? null)) {
-            throw new \RuntimeException(\sprintf('%s is not Composer installation data.', $installed));
-        }
-
-        $loader = null;
-
-        foreach (ClassLoader::getRegisteredLoaders() as $directory => $registered) {
-            if (\realpath($directory) === \realpath($vendor)) {
-                $loader = $registered;
+            if (\is_file($vendor . '/composer/installed.php') && \is_file($vendor . '/autoload.php')) {
+                return self::read((string) \realpath($vendor));
             }
         }
 
-        if ($loader === null) {
-            throw new \RuntimeException(\sprintf('The autoloader of %s is not loaded in psalm-tester\'s process (install psalm-tester in that project), so `requires` cannot be answered for it.', $vendor));
-        }
-
-        /** @var Installed $data */
-        return new self($data, $loader);
-    }
-
-    public function isInstalled(string $package): bool
-    {
-        return isset($this->installed['versions'][$package]);
-    }
-
-    /**
-     * @throws \UnexpectedValueException for a constraint Composer cannot read
-     */
-    public function satisfies(string $package, string $constraint): bool
-    {
-        $entry = $this->installed['versions'][$package] ?? null;
-
-        if ($entry === null) {
-            return false;
-        }
-
-        $ranges = [...(isset($entry['version']) ? [$entry['version']] : []), ...$entry['aliases'] ?? [], ...$entry['replaced'] ?? [], ...$entry['provided'] ?? []];
-        $parser = new VersionParser();
-
-        return $ranges !== [] && $parser->parseConstraints($constraint)->matches($parser->parseConstraints(\implode(' || ', $ranges)));
+        throw new \RuntimeException(\sprintf('%s is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $psalm));
     }
 
     public function prettyVersion(string $package): ?string
@@ -127,5 +88,55 @@ final readonly class ProjectRuntime
         }
 
         return $owner;
+    }
+
+    /**
+     * @throws \RuntimeException
+     */
+    private static function read(string $vendor): self
+    {
+        /**
+         * @var mixed $data Composer's own data file
+         * @psalm-suppress UnresolvableInclude
+         */
+        $data = require $vendor . '/composer/installed.php';
+
+        if (!\is_array($data) || !\is_array($data['versions'] ?? null)) {
+            throw new \RuntimeException(\sprintf('%s/composer/installed.php is not Composer installation data.', $vendor));
+        }
+
+        // Composer's generated maps, a loader that is never registered
+        $loader = new ClassLoader($vendor);
+        $maps = ['autoload_namespaces.php' => 'set', 'autoload_psr4.php' => 'setPsr4'];
+
+        foreach ($maps as $file => $method) {
+            /**
+             * @var mixed $map
+             * @psalm-suppress UnresolvableInclude
+             */
+            $map = \is_file($vendor . '/composer/' . $file) ? require $vendor . '/composer/' . $file : [];
+
+            /** @var mixed $paths */
+            foreach (\is_array($map) ? $map : [] as $prefix => $paths) {
+                if (\is_string($prefix) && (\is_string($paths) || \is_array($paths))) {
+                    /** @var list<string>|string $paths */
+                    $method === 'set' ? $loader->set($prefix, $paths) : $loader->setPsr4($prefix, $paths);
+                }
+            }
+        }
+
+        /**
+         * @var mixed $classMap
+         * @psalm-suppress UnresolvableInclude
+         */
+        $classMap = \is_file($vendor . '/composer/autoload_classmap.php') ? require $vendor . '/composer/autoload_classmap.php' : [];
+
+        if (\is_array($classMap)) {
+            /** @var array<string, string> $classMap */
+            $loader->addClassMap($classMap);
+        }
+
+        /** @var Installed $data */
+        return new self($vendor, $data, $loader);
     }
 }

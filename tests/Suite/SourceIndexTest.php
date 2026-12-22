@@ -44,6 +44,27 @@ final class SourceIndexTest extends TestCase
         self::assertSame('A, B "x, y"', SourceIndex::markerList([['A', null], ['B', 'x, y']]));
     }
 
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function directiveWindows(): iterable
+    {
+        yield 'after declare(...);' => ["<?php declare(strict_types=1);\n// psalm-tester: requires acme/x\n\$a = 1;\n", true];
+        yield 'after a declare header with nested parentheses' => ["<?php declare(ticks=(1));\n// psalm-tester: requires acme/x\n", true];
+        yield 'inside a declare(...): block' => ["<?php\ndeclare(ticks=1): example_forbidden();\n// psalm-tester: requires acme/x\nenddeclare;\n", false];
+        yield 'inside a declare(...) { } block' => ["<?php\ndeclare(ticks=1) {\n// psalm-tester: requires acme/x\n}\n", false];
+        yield 'after the first statement' => ["<?php\n\$a = 1;\n// psalm-tester: requires acme/x\n", false];
+    }
+
+    #[DataProvider('directiveWindows')]
+    public function testDirectivesGoBeforeTheFirstStatementOnly(string $code, bool $accepted): void
+    {
+        $index = SourceIndex::fromContents($code);
+
+        self::assertSame($accepted ? ['acme/x'] : [], \array_column($index->requirements, 'name'));
+        self::assertSame($accepted ? [] : ['a directive goes before the first statement (after `declare(...);` if there is one)'], \array_column($index->malformed, 'problem'));
+    }
+
     public function testMalformedDirectivesAreReported(): void
     {
         $index = SourceIndex::fromContents("<?php\nfoo(); // error: Invalid Argument\nbar(); // error:\nbaz(); // error: A,\nqux(); // error: A, , B\n// error: Dangling\n");

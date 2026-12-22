@@ -227,7 +227,7 @@ final readonly class Migrate
      * @return Parsed
      * @throws \DomainException naming what cannot be represented
      */
-    private function parse(string $phpt, string $defaultConfig, ProjectRuntime|string $runtime): array
+    private function parse(string $phpt, string $defaultConfig, Requirements|string $runtime): array
     {
         $raw = @\file_get_contents($phpt);
 
@@ -263,14 +263,18 @@ final readonly class Migrate
             throw new \DomainException('--SKIPIF-- cannot be read: ' . $runtime);
         }
 
-        $directives = isset($sections['SKIPIF']) && !\is_string($runtime) ? SkipIfScript::directives($sections['SKIPIF'][0], $runtime) : [];
+        $directives = isset($sections['SKIPIF']) && !\is_string($runtime) ? SkipIfScript::directives($sections['SKIPIF'][0], $runtime->runtime, $this->cwd) : [];
         $index = SourceIndex::fromContents("<?php\n" . \implode('', \array_map(static fn(string $directive): string => '// psalm-tester: ' . $directive . "\n", $directives)));
 
         if ($index->malformed !== []) {
             throw new \DomainException('--SKIPIF-- gives a requirement a directive cannot hold: ' . $index->malformed[0]['problem']);
         }
 
-        $unmet = \is_string($runtime) ? null : Requirements::unmet($index->requirements, $runtime);
+        try {
+            $unmet = \is_string($runtime) ? null : $runtime->unmet($index->requirements);
+        } catch (\RuntimeException $e) {
+            throw new \DomainException('--SKIPIF-- requirements cannot be answered: ' . $e->getMessage());
+        }
 
         $expected = [];
         // Every --EXPECTF-- runs: a %a or %A can absorb issues, which only the issue count of a run shows.
@@ -323,12 +327,12 @@ final readonly class Migrate
     }
 
     /**
-     * The project of the analysing Psalm, or why there is none.
+     * What answers requirements for the project of the analysing Psalm, or why nothing does.
      */
-    private static function runtime(string $psalm): ProjectRuntime|string
+    private static function runtime(string $psalm): Requirements|string
     {
         try {
-            return ProjectRuntime::ofPsalm($psalm);
+            return new Requirements(ProjectRuntime::ofPsalm($psalm));
         } catch (\RuntimeException $e) {
             return $e->getMessage();
         }
@@ -440,11 +444,12 @@ final readonly class Migrate
     }
 
     /**
-     * The lines of the `on line %d` expectations. Each expectation with a fixed line takes an issue on
-     * that line it matches first. Identical expectations (same type and pattern) form a group, and a
-     * group of n takes the n other original issues that match it, as long as no other group matches
-     * any of them: which identical expectation takes which issue makes no difference to the markers.
-     * Any other count, or an issue two groups match, is flagged.
+     * The lines of the `on line %d` expectations, from one exact matching of every expectation row
+     * (fixed line or `%d`) to a distinct issue of the original run it matches on its own: same type,
+     * the fixed line if it has one, and its message pattern. The markers are written only when every
+     * such matching gives the same markers (line, type, text); none, or matchings that place markers
+     * differently, are flagged. A `%r` with a lookaround depends on the text around the message, so
+     * it cannot be matched row by row and is flagged.
      *
      * @param list<Expected> $expected
      * @param list<Issue> $issues
@@ -453,53 +458,101 @@ final readonly class Migrate
      */
     private static function resolveLines(array $expected, array $issues): array
     {
-        $groups = [];
+        if (\array_filter($expected, static fn(array $row): bool => $row['line'] === null) === []) {
+            return [];
+        }
 
-        foreach ($expected as $i => $expectation) {
-            if ($expectation['line'] === null) {
-                $groups[$expectation['type'] . "\0" . $expectation['message']][] = $i;
+        $candidates = [];
+
+        foreach ($expected as $i => $row) {
+            if (\preg_match('/%r.*\(\?<?[=!]/s', $row['message']) === 1) {
+                throw new \DomainException('an expectation whose %r looks around the message, which cannot be matched to one issue on its own');
             }
+
+            $candidates[$i] = \array_keys(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $row['type']
+                && ($row['line'] === null || $issue->line === $row['line'])
+                && self::matches($row['message'], $issue->message)));
+        }
+
+        // fewest candidates first; identical rows take increasing issues, so no permutation repeats
+        $order = \array_keys($candidates);
+        \usort($order, static fn(int $a, int $b): int => [\count($candidates[$a]), $a] <=> [\count($candidates[$b]), $b]);
+        $found = null;
+        $signatures = [];
+        $nodes = 0;
+        self::assign(0, [], [], $order, $candidates, $expected, $issues, $found, $signatures, $nodes);
+
+        if ($nodes > 100_000) {
+            throw new \DomainException('an issue `on line %d` whose expectations have too many ways to match the original run');
+        }
+
+        if ($found === null || \count($signatures) > 1) {
+            throw new \DomainException(\sprintf('an issue `on line %%d` that %s issue of the original run matches', $found === null ? 'no' : 'more than one'));
         }
 
         $lines = [];
-        $fixed = [];
-        $claimed = [];
 
-        // a fixed-line expectation takes its issue first, so no group can take it
-        foreach ($expected as $expectation) {
-            if ($expectation['line'] === null) {
-                continue;
-            }
-
-            foreach ($issues as $i => $issue) {
-                if (!isset($fixed[$i]) && $issue->line === $expectation['line'] && $issue->type === $expectation['type'] && self::matches($expectation['message'], $issue->message)) {
-                    $fixed[$i] = true;
-
-                    break;
-                }
-            }
-        }
-
-        foreach ($groups as $members) {
-            $first = $expected[$members[0]];
-            $matching = \array_keys(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $first['type'] && self::matches($first['message'], $issue->message)));
-            $candidates = \array_values(\array_filter($matching, static fn(int $i): bool => !isset($fixed[$i])));
-
-            // another group matching one of them could pair differently: not provable
-            if (\count($candidates) !== \count($members) || \array_intersect_key($claimed, \array_flip($candidates)) !== []) {
-                throw new \DomainException(\sprintf(
-                    'an issue `on line %%d` that %s issue of the original run matches',
-                    \count($candidates) < \count($members) ? 'no' : 'more than one',
-                ));
-            }
-
-            foreach ($candidates as $n => $candidate) {
-                $claimed[$candidate] = true;
-                $lines[$members[$n]] = $issues[$candidate]->line;
+        foreach ($expected as $i => $row) {
+            if ($row['line'] === null) {
+                $lines[$i] = $issues[$found[$i]]->line;
             }
         }
 
         return $lines;
+    }
+
+    /**
+     * Extends a partial matching row by row, recording the first complete one and the markers of
+     * each; stops once two differ.
+     *
+     * @param array<int, true> $taken issues already matched
+     * @param array<int, int> $assignment row => issue
+     * @param list<int> $order
+     * @param array<int, list<int>> $candidates row => issues it matches
+     * @param list<Expected> $expected
+     * @param list<Issue> $issues
+     * @param ?array<int, int> $found
+     * @param array<string, true> $signatures
+     * @param-out ?array<int, int> $found
+     * @param-out array<string, true> $signatures
+     */
+    private static function assign(int $depth, array $taken, array $assignment, array $order, array $candidates, array $expected, array $issues, ?array &$found, array &$signatures, int &$nodes): void
+    {
+        if (++$nodes > 100_000 || \count($signatures) > 1) {
+            return;
+        }
+
+        if ($depth === \count($order)) {
+            $markers = [];
+
+            foreach ($assignment as $row => $issue) {
+                $markers[] = $issues[$issue]->line . "\0" . $expected[$row]['type'] . "\0" . (string) $expected[$row]['text'];
+            }
+
+            \sort($markers);
+            $signatures[\implode("\n", $markers)] = true;
+            $found ??= $assignment;
+
+            return;
+        }
+
+        $row = $order[$depth];
+
+        foreach ($candidates[$row] as $issue) {
+            if (isset($taken[$issue])) {
+                continue;
+            }
+
+            foreach ($assignment as $other => $otherIssue) {
+                $identical = $expected[$other]['type'] === $expected[$row]['type'] && $expected[$other]['message'] === $expected[$row]['message'] && $expected[$other]['line'] === $expected[$row]['line'];
+
+                if ($identical && $other < $row && $otherIssue > $issue) {
+                    continue 2;
+                }
+            }
+
+            self::assign($depth + 1, $taken + [$issue => true], $assignment + [$row => $issue], $order, $candidates, $expected, $issues, $found, $signatures, $nodes);
+        }
     }
 
     /**

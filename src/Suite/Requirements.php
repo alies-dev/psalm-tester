@@ -5,59 +5,75 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 /**
- * Evaluates `requires` directives for the project the analysing Psalm belongs to: its Composer
- * packages and its classes (see ProjectRuntime).
+ * Evaluates `requires` directives for the project the analysing Psalm belongs to, in one child PHP
+ * process that loads only that project's vendor/autoload.php: its Composer packages (Composer's
+ * InstalledVersions, composer/semver for constraints) and its classes, interfaces, traits and enums
+ * as `class_exists()` and its kin answer with autoloading. Answers are kept, so each requirement is
+ * asked once.
  *
  * @internal
  * @psalm-import-type Requirement from SourceIndex
  */
 final class Requirements
 {
+    /** @var array<string, ?string> requirement key => reason, null when met */
+    private array $answers = [];
+
+    public function __construct(public readonly ProjectRuntime $runtime) {}
+
     /**
      * The fixtures of a suite whose requirements do not hold, with the first one that does not; or,
-     * when fixtures have requirements and there is no project to answer them, why.
+     * when fixtures have requirements and nothing can answer them, why.
      *
      * @param array<string, string> $sources real path => contents, as the run reads them
      * @return array<string, string>|string real path => reason, or why nothing can be answered
      */
     public static function skipped(Suite $suite, array $sources, string $psalm): array|string
     {
-        $skipped = [];
-        $runtime = null;
+        $byFixture = [];
 
         foreach ($suite->fixtures as $fixture) {
             $requirements = SourceIndex::fromContents($sources[$fixture] ?? '')->requirements;
 
-            if ($requirements === []) {
-                continue;
-            }
-
-            try {
-                $runtime ??= ProjectRuntime::ofPsalm($psalm);
-            } catch (\RuntimeException $e) {
-                return $e->getMessage();
-            }
-
-            $reason = self::unmet($requirements, $runtime);
-
-            if ($reason !== null) {
-                $skipped[$fixture] = $reason;
+            if ($requirements !== []) {
+                $byFixture[$fixture] = $requirements;
             }
         }
 
-        return $skipped;
+        if ($byFixture === []) {
+            return [];
+        }
+
+        try {
+            $self = new self(ProjectRuntime::ofPsalm($psalm));
+            $self->ask(\array_merge(...\array_values($byFixture)));
+            $skipped = [];
+
+            foreach ($byFixture as $fixture => $requirements) {
+                $reason = $self->unmet($requirements);
+
+                if ($reason !== null) {
+                    $skipped[$fixture] = $reason;
+                }
+            }
+
+            return $skipped;
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
     }
 
     /**
      * @param list<Requirement> $requirements
      * @return ?string why the first unmet requirement is not met, null when all hold
+     * @throws \RuntimeException when the child process gives no answer
      */
-    public static function unmet(array $requirements, ProjectRuntime $runtime): ?string
+    public function unmet(array $requirements): ?string
     {
+        $this->ask($requirements);
+
         foreach ($requirements as $requirement) {
-            $reason = $requirement['kind'] === 'package'
-                ? self::packageMissing($requirement['name'], $requirement['constraint'], $runtime)
-                : self::symbolMissing($requirement['kind'], $requirement['name'], $runtime);
+            $reason = $this->answers[self::key($requirement)] ?? null;
 
             if ($reason !== null) {
                 return $reason;
@@ -68,42 +84,59 @@ final class Requirements
     }
 
     /**
-     * As PHP's class_exists(), interface_exists(), trait_exists() and enum_exists() answer it, for a
-     * symbol already declared or one the project's autoloader maps; never through another project's.
+     * Asks the child process about the requirements not answered yet.
+     *
+     * @param list<Requirement> $requirements
+     * @throws \RuntimeException
      */
-    private static function symbolMissing(string $kind, string $name, ProjectRuntime $runtime): ?string
+    private function ask(array $requirements): void
     {
-        $missing = \sprintf('requires %s %s, which does not exist here', $kind, $name);
+        $questions = [];
 
-        try {
-            // mapped by the project's autoloader, or already declared (PHP, an extension, a loaded class)
-            if ($runtime->fileOf($name) === null && !\class_exists($name, false) && !\interface_exists($name, false) && !\trait_exists($name, false)) {
-                return $missing;
+        foreach ($requirements as $requirement) {
+            if (!\array_key_exists(self::key($requirement), $this->answers)) {
+                $questions[self::key($requirement)] = ['kind' => $requirement['kind'], 'name' => $requirement['name'], 'constraint' => $requirement['constraint']];
             }
-
-            $exists = match ($kind) {
-                'interface' => \interface_exists($name),
-                'trait' => \trait_exists($name),
-                'enum' => \enum_exists($name),
-                default => \class_exists($name),
-            };
-        } catch (\Throwable $e) {
-            return \sprintf('requires %s %s, which fails to load: %s', $kind, $name, $e->getMessage());
         }
 
-        return $exists ? null : $missing;
+        if ($questions === []) {
+            return;
+        }
+
+        $pipes = [];
+        $process = \proc_open([\PHP_BINARY, __DIR__ . '/requirements-probe.php', $this->runtime->vendor . '/autoload.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->runtime->vendor);
+
+        if (!\is_resource($process)) {
+            throw new \RuntimeException('Failed to start the process that answers `requires` directives.');
+        }
+
+        \fwrite($pipes[0], \json_encode(\array_values($questions), \JSON_THROW_ON_ERROR));
+        \fclose($pipes[0]);
+        $output = (string) \stream_get_contents($pipes[1]);
+        $error = (string) \stream_get_contents($pipes[2]);
+        \fclose($pipes[1]);
+        \fclose($pipes[2]);
+        $exitCode = \proc_close($process);
+
+        /** @var mixed $answers */
+        $answers = \json_decode($output, true);
+
+        if ($exitCode !== 0 || !\is_array($answers) || \count($answers) !== \count($questions)) {
+            throw new \RuntimeException(\sprintf("`requires` directives could not be answered with %s/autoload.php (exit code %d).\n%s", $this->runtime->vendor, $exitCode, \trim($error . "\n" . $output)));
+        }
+
+        foreach (\array_keys($questions) as $i => $key) {
+            /** @var mixed $answer */
+            $answer = $answers[$i] ?? null;
+            $this->answers[$key] = \is_string($answer) ? $answer : null;
+        }
     }
 
-    private static function packageMissing(string $name, ?string $constraint, ProjectRuntime $runtime): ?string
+    /**
+     * @param Requirement $requirement
+     */
+    private static function key(array $requirement): string
     {
-        if (!$runtime->isInstalled($name)) {
-            return \sprintf('requires %s%s, which is not installed', $name, $constraint === null ? '' : ' ' . $constraint);
-        }
-
-        if ($constraint === null || $runtime->satisfies($name, $constraint)) {
-            return null;
-        }
-
-        return \sprintf('requires %s %s, installed: %s', $name, $constraint, (string) $runtime->prettyVersion($name));
+        return $requirement['kind'] . "\0" . $requirement['name'] . "\0" . (string) $requirement['constraint'];
     }
 }

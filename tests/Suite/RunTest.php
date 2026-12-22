@@ -406,23 +406,36 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString('Placeholder.php is skipped (requires acme/not-installed, which is not installed): bless needs it analysed', $err);
     }
 
-    public function testRequirementsNeedTheProjectOfTheAnalysingPsalm(): void
+    public function testRequirementsAreAnsweredByTheProjectOfTheAnalysingPsalmAlone(): void
     {
-        $suite = $this->exampleCopy(['fixtures/Needs.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n"]);
-        // a Psalm binary of a Composer installation whose autoloader psalm-tester's process does not have
-        $other = $this->scratchDir();
-        \mkdir($other . '/vendor/bin', 0777, true);
-        \mkdir($other . '/vendor/composer');
-        \copy(self::ROOT . '/vendor/bin/psalm', $other . '/vendor/bin/psalm');
-        \file_put_contents($other . '/vendor/composer/installed.php', "<?php return ['versions' => ['vimeo/psalm' => ['version' => '7.45.2.0']]];\n");
+        $suite = $this->exampleCopy([
+            'fixtures/Package.php' => "<?php\n// psalm-tester: requires acme/other ^1.0\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+            // psalm-tester's process has these; the selected project does not
+            'fixtures/Psalm.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n",
+            'fixtures/Isolated.php' => "<?php\n// psalm-tester: requires class AliesDev\\PsalmTester\\Suite\\Cli\n",
+        ]);
+        // another Composer installation: its own installed packages, an autoloader that maps none of psalm-tester
+        $vendor = $this->scratchDir() . '/vendor';
+        \mkdir($vendor . '/bin', 0777, true);
+        \mkdir($vendor . '/composer');
+        \symlink(self::ROOT . '/vendor/bin/psalm', $vendor . '/bin/psalm');
+        $installed = "['root' => ['name' => 'acme/root', 'pretty_version' => '1.0.0', 'version' => '1.0.0.0', 'reference' => null, 'type' => 'project', 'install_path' => __DIR__ . '/../..', 'aliases' => [], 'dev' => true], 'versions' => ['acme/other' => ['pretty_version' => '1.2.0', 'version' => '1.2.0.0', 'reference' => null, 'type' => 'library', 'install_path' => __DIR__ . '/../acme/other', 'aliases' => [], 'dev_requirement' => false]]]";
+        \file_put_contents($vendor . '/composer/installed.php', "<?php return {$installed};\n");
+        \file_put_contents($vendor . '/autoload.php', \sprintf(
+            "<?php\nrequire %s;\nspl_autoload_register(static function (string \$class): void { if (str_starts_with(\$class, 'Composer\\\\Semver\\\\')) { require %s . str_replace('\\\\', '/', substr(\$class, 15)) . '.php'; } });\n\\Composer\\InstalledVersions::reload(require __DIR__ . '/composer/installed.php');\n",
+            \var_export(self::ROOT . '/vendor/composer/InstalledVersions.php', true),
+            \var_export(self::ROOT . '/vendor/composer/semver/src/', true),
+        ));
+
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Package.php\n", $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Psalm.php\n             requires vimeo/psalm, which is not installed\n", $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Isolated.php\n             requires class AliesDev\\PsalmTester\\Suite\\Cli, which does not exist here\n", $out);
+
         $loose = $this->scratchDir() . '/psalm';
         \copy(self::ROOT . '/vendor/bin/psalm', $loose);
-
-        [$exitCode, $out] = self::cli(['run', '--psalm=' . $other . '/vendor/bin/psalm', $suite]);
-
-        self::assertSame(255, $exitCode, $out);
-        self::assertStringContainsString(\sprintf("The autoloader of %s/vendor is not loaded in psalm-tester's process (install psalm-tester in that project), so `requires` cannot be answered for it.", $other), $out);
-
         [$exitCode, $out] = self::cli(['run', '--psalm=' . $loose, $suite]);
 
         self::assertSame(255, $exitCode, $out);

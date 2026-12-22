@@ -12,29 +12,32 @@ use PHPUnit\Framework\TestCase;
 final class SkipIfScriptTest extends TestCase
 {
     private const HELPER = '\AliesDev\PsalmTester\Tests\Fixtures\SkipIf\Capability';
+    private const ROOT = __DIR__ . '/../..';
+
+    private const BOOT = "<?php require getcwd() . '/vendor/autoload.php';\n";
 
     /**
      * @return iterable<string, array{string, list<string>}>
      */
     public static function recognised(): iterable
     {
-        yield 'a class' => ["<?php if (!class_exists(\\Psalm\\Config::class)) { echo 'skip'; }", ['requires class Psalm\Config']];
+        yield 'a class' => [self::BOOT . "if (!class_exists(\\Psalm\\Config::class)) { echo 'skip'; }", ['requires class Psalm\Config']];
         yield 'an interface, a trait and an enum keep their kind' => [
-            "<?php if (!interface_exists('Countable') || !trait_exists('A\\\\T') || !enum_exists('A\\\\E')) { echo 'Skip: kinds'; }",
+            self::BOOT . "if (!interface_exists('Countable') || !trait_exists('A\\\\T') || !enum_exists('A\\\\E')) { echo 'Skip: kinds'; exit; }",
             ['requires interface Countable', 'requires trait A\T', 'requires enum A\E'],
         ];
-        yield 'a package, after the autoloader, with a skip message built from a literal start' => [
-            "<?php require getcwd() . '/vendor/autoload.php';\nif (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm', true)) echo ' skip needs ' . PHP_VERSION;",
+        yield 'a package, with a skip message of literals and a class constant' => [
+            self::BOOT . "if (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm', true)) { print ' skip needs ' . \\PhpCsFixer\\Console\\Application::VERSION; }",
             ['requires vimeo/psalm'],
         ];
-        yield 'a helper comparing the release constant of a package' => ['<?php ' . self::HELPER . "::skipBelow('3.0.0');", ['requires friendsofphp/php-cs-fixer >=3.0.0']];
-        yield 'fewer numbers with < or >=' => ['<?php ' . self::HELPER . "::skipBelow('3');", ['requires friendsofphp/php-cs-fixer >=3']];
-        yield 'a helper through a helper, then another' => ['<?php if (' . self::HELPER . '::skipUnlessInstalled()) { return; } ' . self::HELPER . "::skipBelow('3.1.0');", [
+        yield 'a helper comparing the release constant of a package' => [self::BOOT . self::HELPER . "::skipBelow('3.0.0');", ['requires friendsofphp/php-cs-fixer >=3.0.0']];
+        yield 'fewer numbers with < or >=' => [self::BOOT . self::HELPER . "::skipBelow('3');", ['requires friendsofphp/php-cs-fixer >=3']];
+        yield 'a helper through a helper, then another' => [self::BOOT . 'if (' . self::HELPER . '::skipUnlessInstalled()) { return; } ' . self::HELPER . "::skipBelow('3.1.0');", [
             'requires vimeo/psalm >=1.0 <99',
             'requires class Psalm\Config',
             'requires friendsofphp/php-cs-fixer >=3.1.0',
         ]];
-        yield 'named arguments bind by name' => ['<?php ' . self::HELPER . "::check(label: 'stdClass', required: 'Acme\\\\Missing');", ['requires class Acme\Missing']];
+        yield 'named arguments bind by name' => [self::BOOT . self::HELPER . "::check(label: 'stdClass', required: 'Acme\\\\Missing');", ['requires class Acme\Missing']];
     }
 
     /**
@@ -43,7 +46,7 @@ final class SkipIfScriptTest extends TestCase
     #[DataProvider('recognised')]
     public function testARecognisedScriptGivesItsRequirements(string $script, array $directives): void
     {
-        self::assertSame($directives, SkipIfScript::directives($script, self::runtime()));
+        self::assertSame($directives, SkipIfScript::directives($script, self::runtime(), self::ROOT));
     }
 
     /**
@@ -51,19 +54,25 @@ final class SkipIfScriptTest extends TestCase
      */
     public static function unrecognised(): iterable
     {
-        yield 'an absent class' => ['<?php ' . self::HELPER . '::skipIfConfig();', '--SKIPIF-- requires a class Psalm\Config to be absent'];
-        yield 'another function' => ["<?php if (getenv('X')) echo 'skip';", '--SKIPIF-- does something other than test for packages, versions and classes'];
-        yield 'either of two' => ["<?php if (!class_exists('A') && !class_exists('B')) echo 'skip';", '--SKIPIF-- skips on a condition that is not a list of requirements'];
-        yield 'an unknown helper' => ['<?php \Acme\Missing::skip();', '--SKIPIF-- uses Acme\Missing, whose source the project\'s autoloader does not map'];
-        yield 'an include of another file' => ["<?php require __DIR__ . '/skip-unless-acme.inc';", '--SKIPIF-- includes a file other than vendor/autoload.php'];
-        yield 'an include in a branch' => ["<?php if (!class_exists('A')) { require __DIR__ . '/skip.inc'; }", '--SKIPIF-- includes a file other than vendor/autoload.php'];
-        yield 'output that is not a skip' => ["<?php if (!class_exists('A')) echo 'warn optional class missing';", '--SKIPIF-- prints output that does not provably start with "skip"'];
-        yield 'output that is not literal' => ["<?php if (!class_exists('A')) echo \$reason;", '--SKIPIF-- prints output that does not provably start with "skip"'];
-        yield 'a constant that is not the release' => ['<?php ' . self::HELPER . "::skipBelowSyntax('8.0');", '--SKIPIF-- compares 8.5, which does not hold the installed release of friendsofphp/php-cs-fixer'];
-        yield 'fewer numbers with another operator' => ["<?php if (version_compare(\\PhpCsFixer\\Console\\Application::VERSION, '3', '<=')) echo 'skip';", '--SKIPIF-- compares with <= 3, which a Composer constraint does not read the same way'];
-        yield 'a dev package check' => ["<?php if (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm', false)) echo 'skip';", '--SKIPIF-- calls InstalledVersions::isInstalled() without development packages'];
-        yield 'no autoloading' => ["<?php if (!class_exists('Psalm\\\\Config', false)) echo 'skip';", '--SKIPIF-- calls class_exists() without autoloading'];
-        yield 'a named argument the helper does not take' => ['<?php ' . self::HELPER . "::check('A', nope: 'x');", '--SKIPIF-- calls a helper with arguments it does not take'];
+        yield 'an absent class' => [self::BOOT . self::HELPER . '::skipIfConfig();', '--SKIPIF-- requires a class Psalm\Config to be absent'];
+        yield 'another function' => [self::BOOT . "if (getenv('X')) echo 'skip';", '--SKIPIF-- does something other than test for packages, versions and classes'];
+        yield 'either of two' => [self::BOOT . "if (!class_exists('A') && !class_exists('B')) echo 'skip';", '--SKIPIF-- skips on a condition that is not a list of requirements'];
+        yield 'an else branch' => [self::BOOT . "if (class_exists('A')) { } else { echo 'skip'; }", '--SKIPIF-- does something other than test for packages, versions and classes'];
+        yield 'an unknown helper' => [self::BOOT . '\Acme\Missing::skip();', '--SKIPIF-- uses Acme\Missing, whose source the project\'s autoloader does not map'];
+        yield 'no bootstrap before a project probe' => ["<?php if (!class_exists(\\Psalm\\Config::class)) { echo 'skip'; }", '--SKIPIF-- tests the project before it includes vendor/autoload.php'];
+        yield 'the bootstrap after a probe' => ["<?php if (!class_exists('A')) { echo 'skip'; }\nrequire getcwd() . '/vendor/autoload.php';", '--SKIPIF-- tests the project before it includes vendor/autoload.php'];
+        yield 'an include of another file' => ["<?php require __DIR__ . '/skip-unless-acme.inc';", '--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first'];
+        yield 'the autoloader of another vendor' => ["<?php require getcwd() . '/var/lowest/vendor/autoload.php'; if (!class_exists('A')) echo 'skip';", '--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first'];
+        yield 'a __DIR__ bootstrap, relative to where 0.4 wrote the script' => ["<?php require __DIR__ . '/../vendor/autoload.php'; if (!class_exists('A')) echo 'skip';", '--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first'];
+        yield 'an include in a branch' => [self::BOOT . "if (!class_exists('A')) { require __DIR__ . '/skip.inc'; }", '--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first'];
+        yield 'output that is not a skip' => [self::BOOT . "if (!class_exists('A')) echo 'warn optional class missing';", '--SKIPIF-- prints output that does not start with "skip"'];
+        yield 'output that is not literal' => [self::BOOT . "if (!class_exists('A')) echo \$reason;", '--SKIPIF-- prints output that does not start with "skip"'];
+        yield 'output with a call that prints first' => [self::BOOT . "if (!class_exists('A')) echo 'skip ' . print_r('note');", '--SKIPIF-- prints output that does not start with "skip"'];
+        yield 'a constant that is not the release' => [self::BOOT . self::HELPER . "::skipBelowSyntax('8.0');", '--SKIPIF-- compares 8.5, which does not hold the installed release of friendsofphp/php-cs-fixer'];
+        yield 'fewer numbers with another operator' => [self::BOOT . "if (version_compare(\\PhpCsFixer\\Console\\Application::VERSION, '3', '<=')) echo 'skip';", '--SKIPIF-- compares with <= 3, which a Composer constraint does not read the same way'];
+        yield 'a dev package check' => [self::BOOT . "if (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm', false)) echo 'skip';", '--SKIPIF-- calls InstalledVersions::isInstalled() without development packages'];
+        yield 'no autoloading' => [self::BOOT . "if (!class_exists('Psalm\\\\Config', false)) echo 'skip';", '--SKIPIF-- calls class_exists() without autoloading'];
+        yield 'a named argument the helper does not take' => [self::BOOT . self::HELPER . "::check('A', nope: 'x');", '--SKIPIF-- calls a helper with arguments it does not take'];
         yield 'a name that does not resolve' => ["<?php use A\\Guard; use B\\Guard; if (!Guard::ok()) echo 'skip';", '--SKIPIF-- script does not parse'];
     }
 
@@ -73,11 +82,11 @@ final class SkipIfScriptTest extends TestCase
         $this->expectException(\DomainException::class);
         $this->expectExceptionMessage($reason);
 
-        SkipIfScript::directives($script, self::runtime());
+        SkipIfScript::directives($script, self::runtime(), self::ROOT);
     }
 
     private static function runtime(): ProjectRuntime
     {
-        return ProjectRuntime::ofPsalm(\dirname(__DIR__, 2) . '/vendor/bin/psalm');
+        return ProjectRuntime::ofPsalm(self::ROOT . '/vendor/bin/psalm');
     }
 }

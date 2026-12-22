@@ -42,15 +42,21 @@ final class SkipIfScript
     /** @var array<string, list<Stmt>> */
     private array $classes = [];
 
-    private function __construct(private readonly ProjectRuntime $runtime) {}
+    /** Whether the script has included the project's autoloader: 0.4 ran it without the project otherwise. */
+    private bool $bootstrapped = false;
+
+    private function __construct(
+        private readonly ProjectRuntime $runtime,
+        private readonly string $cwd,
+    ) {}
 
     /**
      * @return list<string> the directive texts after `psalm-tester: `, such as `requires laravel/ai`
      * @throws \DomainException naming why the script is not recognised
      */
-    public static function directives(string $script, ProjectRuntime $runtime): array
+    public static function directives(string $script, ProjectRuntime $runtime, string $cwd): array
     {
-        $self = new self($runtime);
+        $self = new self($runtime, $cwd);
         $statements = $self->parse($script, 'the --SKIPIF-- script');
         [$skip] = $self->execute($statements, ['const', true], [], null, 0);
 
@@ -91,26 +97,23 @@ final class SkipIfScript
         $returns = [];
 
         foreach ($statements as $statement) {
-            if ($statement instanceof Stmt\Nop || $statement instanceof Stmt\InlineHTML && \trim($statement->value) === '') {
+            if ($statement instanceof Stmt\Nop || ($statement instanceof Stmt\InlineHTML && \trim($statement->value) === '')) {
                 continue;
             }
 
             if ($statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Include_) {
-                // only the project's Composer autoloader, which decides nothing
-                if (!\str_ends_with(self::literalSuffix($statement->expr->expr), '/vendor/autoload.php')) {
-                    throw new \DomainException('--SKIPIF-- includes a file other than vendor/autoload.php');
-                }
+                $this->bootstrap($statement->expr, $class === null && !$this->bootstrapped && $this->atoms === []);
 
                 continue;
             }
 
-            $output = $statement instanceof Stmt\Echo_ ? $statement->exprs[0] ?? null
-                : ($statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Print_ ? $statement->expr->expr : false);
+            $output = $statement instanceof Stmt\Echo_ && \count($statement->exprs) === 1 ? $statement->exprs[0]
+                : ($statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Print_ ? $statement->expr->expr : null);
 
-            if ($output !== false) {
+            if ($output !== null) {
                 // 0.4 skips when the output, trimmed, starts with "skip"
-                if ($output === null || \stripos(\ltrim(self::literalPrefix($output)), 'skip') !== 0) {
-                    throw new \DomainException('--SKIPIF-- prints output that does not provably start with "skip"');
+                if (\stripos(\ltrim($this->output($output, $variables, $class, $depth)), 'skip') !== 0) {
+                    throw new \DomainException('--SKIPIF-- prints output that does not start with "skip"');
                 }
 
                 $skip = self::or($skip, $reach);
@@ -118,15 +121,23 @@ final class SkipIfScript
                 continue;
             }
 
-            if ($statement instanceof Stmt\Expression) {
+            if ($statement instanceof Stmt\Expression && $statement->expr instanceof Expr\StaticCall) {
                 [, $effect] = $this->evaluate($statement->expr, $variables, $class, $depth);
                 $skip = self::or($skip, self::and($reach, $effect));
 
                 continue;
             }
 
-            if ($statement instanceof Stmt\Return_) {
-                [$value, $effect] = $statement->expr === null ? [['const', false], ['const', false]] : $this->evaluate($statement->expr, $variables, $class, $depth);
+            if (($statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Exit_ && $statement->expr->expr === null && $class === null)
+                || ($statement instanceof Stmt\Return_ && $statement->expr === null)) {
+                $returns[] = [$reach, ['const', false]];
+                $reach = ['const', false];
+
+                continue;
+            }
+
+            if ($statement instanceof Stmt\Return_ && $class !== null) {
+                [$value, $effect] = $this->evaluate($statement->expr, $variables, $class, $depth);
                 $skip = self::or($skip, self::and($reach, $effect));
                 $returns[] = [$reach, $value];
                 $reach = ['const', false];
@@ -134,14 +145,13 @@ final class SkipIfScript
                 continue;
             }
 
-            if ($statement instanceof Stmt\If_ && $statement->elseifs === []) {
+            if ($statement instanceof Stmt\If_ && $statement->elseifs === [] && $statement->else === null) {
                 [$condition, $effect] = $this->evaluate($statement->cond, $variables, $class, $depth);
                 $skip = self::or($skip, self::and($reach, $effect));
                 [$thenSkip, $thenFall, $thenReturns] = $this->execute($statement->stmts, self::and($reach, $condition), $variables, $class, $depth);
-                [$elseSkip, $elseFall, $elseReturns] = $this->execute($statement->else->stmts ?? [], self::and($reach, ['not', $condition]), $variables, $class, $depth);
-                $skip = self::or($skip, self::or($thenSkip, $elseSkip));
-                $returns = [...$returns, ...$thenReturns, ...$elseReturns];
-                $reach = self::or($thenFall, $elseFall);
+                $skip = self::or($skip, $thenSkip);
+                $returns = [...$returns, ...$thenReturns];
+                $reach = self::or($thenFall, self::and($reach, ['not', $condition]));
 
                 continue;
             }
@@ -257,6 +267,10 @@ final class SkipIfScript
     {
         if ($depth >= self::MAX_DEPTH) {
             throw new \DomainException('--SKIPIF-- calls helpers too deep to read');
+        }
+
+        if (!$this->bootstrapped) {
+            throw new \DomainException('--SKIPIF-- tests the project before it includes vendor/autoload.php, so 0.4 ran it without the project\'s classes');
         }
 
         foreach ($this->classStatements($target) as $member) {
@@ -392,6 +406,57 @@ final class SkipIfScript
     }
 
     /**
+     * The script's `require getcwd() . '/vendor/autoload.php';` (or `__DIR__ . '<relative>/vendor/autoload.php'`,
+     * against the directory 0.4 wrote the script to): the selected project's autoloader, included once
+     * before anything is tested.
+     *
+     * @throws \DomainException
+     */
+    private function bootstrap(Expr\Include_ $include, bool $allowed): void
+    {
+        $path = $include->expr;
+        $base = null;
+        $relative = '';
+
+        if ($path instanceof Expr\BinaryOp\Concat && $path->right instanceof Node\Scalar\String_) {
+            $relative = $path->right->value;
+
+            if ($path->left instanceof Expr\FuncCall && $path->left->name instanceof Node\Name && \strtolower($path->left->name->getLast()) === 'getcwd' && $path->left->getArgs() === []) {
+                $base = $this->cwd;
+            } elseif ($path->left instanceof Node\Scalar\MagicConst\Dir) {
+                // 0.4 wrote the script to its temporary directory
+                $base = \sys_get_temp_dir();
+            }
+        }
+
+        $file = $base === null ? false : \realpath($base . $relative);
+
+        if (!$allowed || $file === false || !\str_ends_with($relative, '/vendor/autoload.php') || $file !== \realpath($this->runtime->vendor . '/autoload.php')) {
+            throw new \DomainException('--SKIPIF-- includes a file other than the vendor/autoload.php of the Psalm that analyses, first');
+        }
+
+        $this->bootstrapped = true;
+    }
+
+    /**
+     * What an echo prints: literals, class constants and the helper's parameters (bound to literals)
+     * joined with `.`, nothing that runs.
+     *
+     * @param array<string, string> $variables
+     * @throws \DomainException
+     */
+    private function output(Expr $expr, array $variables, ?string $class, int $depth): string
+    {
+        return match (true) {
+            $expr instanceof Node\Scalar\String_ => $expr->value,
+            $expr instanceof Expr\ClassConstFetch => $this->string($expr, [], $class, $depth),
+            $expr instanceof Expr\Variable && \is_string($expr->name) && isset($variables[$expr->name]) => $variables[$expr->name],
+            $expr instanceof Expr\BinaryOp\Concat => $this->output($expr->left, $variables, $class, $depth) . $this->output($expr->right, $variables, $class, $depth),
+            default => throw new \DomainException('--SKIPIF-- prints output that does not start with "skip"'),
+        };
+    }
+
+    /**
      * The package atom of `version_compare(Owner::CONSTANT, $version, $operator)`, when the constant
      * holds the installed release version of the owner's package and Composer's comparison gives
      * what version_compare() gives: for a release x.y.z and a version of three numbers, or of fewer
@@ -420,39 +485,6 @@ final class SkipIfScript
         return ['kind' => 'package', 'name' => $package, 'constraint' => $operator . $version, 'single' => true];
     }
 
-    /**
-     * The literal start of a string expression: a literal, or the left of a concatenation.
-     */
-    private static function literalPrefix(Expr $expr): string
-    {
-        return match (true) {
-            $expr instanceof Node\Scalar\String_ => $expr->value,
-            $expr instanceof Expr\BinaryOp\Concat => ($left = self::literal($expr->left)) !== null ? $left . self::literalPrefix($expr->right) : self::literalPrefix($expr->left),
-            default => '',
-        };
-    }
-
-    private static function literal(Expr $expr): ?string
-    {
-        return match (true) {
-            $expr instanceof Node\Scalar\String_ => $expr->value,
-            $expr instanceof Expr\BinaryOp\Concat => ($left = self::literal($expr->left)) !== null && ($right = self::literal($expr->right)) !== null ? $left . $right : null,
-            default => null,
-        };
-    }
-
-    /**
-     * The literal end of a string expression: a literal, or the right of a concatenation.
-     */
-    private static function literalSuffix(Expr $expr): string
-    {
-        return match (true) {
-            $expr instanceof Node\Scalar\String_ => $expr->value,
-            $expr instanceof Expr\BinaryOp\Concat => self::literalSuffix($expr->right),
-            default => '',
-        };
-    }
-
     private static function isTrue(Expr $expr): bool
     {
         return $expr instanceof Expr\ConstFetch && $expr->name->toLowerString() === 'true';
@@ -464,6 +496,10 @@ final class SkipIfScript
      */
     private function atom(array $atom): array
     {
+        if (!$this->bootstrapped) {
+            throw new \DomainException('--SKIPIF-- tests the project before it includes vendor/autoload.php, so 0.4 ran it without the project\'s classes');
+        }
+
         $index = \array_search($atom, $this->atoms, true);
 
         if ($index === false) {

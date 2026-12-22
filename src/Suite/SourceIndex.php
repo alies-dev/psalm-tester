@@ -78,7 +78,9 @@ final readonly class SourceIndex
         $imports = ['function' => [], 'class' => []];
         $requirements = [];
         $statements = false;
-        $declare = false;
+        // 0: not in a declare, 1: in its header, 2: after its `)`
+        $declare = 0;
+        $parentheses = 0;
 
         foreach ($tokens as $i => $token) {
             $id = $token['id'];
@@ -103,7 +105,7 @@ final readonly class SourceIndex
             }
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*psalm-tester:(.*)$/s', $token['text'], $match) === 1) {
-                $requirement = $statements || $declare ? 'a directive goes before the first statement (after `declare(...);` if there is one)' : self::parseRequirement(\trim($match[1]), $token['line']);
+                $requirement = $statements || $declare !== 0 ? 'a directive goes before the first statement (after `declare(...);` if there is one)' : self::parseRequirement(\trim($match[1]), $token['line']);
 
                 if (\is_string($requirement)) {
                     $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => $requirement];
@@ -116,14 +118,21 @@ final readonly class SourceIndex
                 $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => 'a directive is a `//` or `#` comment line, not a block comment'];
             }
 
-            // `declare(strict_types=1);` comes before directives may end; a declare block starts the code
-            if ($id === \T_DECLARE && !$statements) {
-                $declare = true;
-            } elseif ($declare && $id === null && ($token['text'] === ';' || $token['text'] === '{')) {
-                $declare = false;
-                $statements = $token['text'] === '{';
-            } elseif (!$declare) {
-                $statements = $statements || !\in_array($id, [\T_COMMENT, \T_DOC_COMMENT, \T_OPEN_TAG], true);
+            // Only `declare(...);` keeps the directives' window open: the header ends at its matching `)`,
+            // and anything but `;` after it (a `{` or `:` block) starts the code.
+            if (\in_array($id, [\T_COMMENT, \T_DOC_COMMENT, \T_OPEN_TAG], true)) {
+                // neither code nor part of a declare
+            } elseif ($id === \T_DECLARE && !$statements && $declare === 0) {
+                $declare = 1;
+                $parentheses = 0;
+            } elseif ($declare === 1) {
+                $parentheses += $token['text'] === '(' ? 1 : ($token['text'] === ')' ? -1 : 0);
+                $declare = $token['text'] === ')' && $parentheses === 0 ? 2 : 1;
+            } elseif ($declare === 2) {
+                $declare = 0;
+                $statements = $token['text'] !== ';';
+            } else {
+                $statements = true;
             }
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*error:(.*)$/s', $token['text'], $match) === 1) {
