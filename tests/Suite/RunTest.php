@@ -81,6 +81,40 @@ final class RunTest extends SuiteTestCase
             'Malformed.php:3: malformed marker',
         ];
 
+        yield 'an aliased assertType of a wrong type' => [
+            ['fixtures/Alias.php' => "<?php\n\nuse function Psalm\\Testing\\assertType as same;\n\nsame('int', example_answer());\n"],
+            2,
+            'Alias.php:5: assertType(): expected int, actual 42.',
+        ];
+
+        yield 'assertType called through a string callable' => [
+            ['fixtures/Callable.php' => "<?php\n\n\$check = 'Psalm\\Testing\\assertType';\n\$check('int', example_answer());\n"],
+            2,
+            'Callable.php:3: Psalm\\Testing\\assertType named in a string checks nothing',
+        ];
+
+        yield 'reversed named arguments of a wrong type' => [
+            ['fixtures/Named.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType(value: \"'int'\", expected: 'int');\n"],
+            2,
+            "Named.php:5: assertType(): expected int, actual ''int''.",
+        ];
+
+        yield 'a fixture Psalm cannot parse' => [
+            ['fixtures/Broken.php' => "<?php\n\nuse Foo\\Clash;\n\nfinal class Clash {}\n"],
+            255,
+            'Broken.php: Psalm could not parse this file',
+        ];
+
+        yield 'an included fixture outside projectFiles' => [
+            [
+                'psalm.xml' => \str_replace('<psalm', '<psalm hideExternalErrors="true"', self::config('<file name="fixtures/Answer.php"/><file name="fixtures/Forbidden.php"/><directory name="fixtures/Nested"/><directory name="support"/>')),
+                'fixtures/Answer.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('42', example_answer());\nrequire_once __DIR__ . '/Included.php';\n",
+                'fixtures/Included.php' => "<?php\n\n\$_ = example_forbidden();\n",
+            ],
+            255,
+            'Included.php: Psalm did not analyse this file as a project file',
+        ];
+
         yield 'a misspelt plugin issue type' => [
             ['fixtures/Typo.php' => "<?php\n\n\$_ = example_forbidden(); // error: ExampleForbidenCall\n"],
             2,
@@ -98,6 +132,124 @@ final class RunTest extends SuiteTestCase
 
         self::assertSame($expectedExitCode, $exitCode, $out);
         self::assertStringContainsString($expectedOutput, $out);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>}>
+     */
+    public static function passingSuites(): iterable
+    {
+        yield 'reversed named arguments' => [['fixtures/Named.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType(value: example_answer(), expected: '42');\n"]];
+
+        $trait = "<?php\n\nuse function Psalm\\Testing\\assertType;\n\n/** @psalm-immutable */\ntrait %s\n{\n    /** @psalm-pure */\n    public static function three(): int\n    {\n        \$x = 3;\n        assertType('3', \$x);\n\n        return \$x;\n    }\n}\n";
+        $user = "<?php\n\n/** @psalm-immutable */\nfinal class %s\n{\n    use %s;\n}\n";
+
+        yield 'a trait analysed after its file' => [['fixtures/ATrait.php' => \sprintf($trait, 'ATrait'), 'fixtures/BUser.php' => \sprintf($user, 'BUser', 'ATrait')]];
+
+        yield 'a trait analysed before its file' => [['fixtures/BTrait.php' => \sprintf($trait, 'BTrait'), 'fixtures/AUser.php' => \sprintf($user, 'AUser', 'BTrait')]];
+
+        yield 'loop witnesses under throwExceptionOnError' => [[
+            'psalm.xml' => \str_replace('<psalm', '<psalm throwExceptionOnError="true"', self::config()),
+            'fixtures/Forbidden.php' => "<?php\n",
+            'fixtures/Loop.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\n/**\n * @psalm-pure\n * @param list<int> \$items\n */\nfunction last_item(array \$items): ?int\n{\n    \$last = null;\n\n    foreach (\$items as \$item) {\n        assertType('int|null', \$last);\n        \$last = \$item;\n    }\n\n    return \$last;\n}\n",
+        ]];
+    }
+
+    /**
+     * @param array<string, string> $files
+     */
+    #[DataProvider('passingSuites')]
+    public function testASuiteThatMeetsItsExpectationsPasses(array $files): void
+    {
+        [$exitCode, $out] = self::cli(['run', $this->exampleCopy($files)]);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
+    /**
+     * @return iterable<string, array{string, array<string, string>, int, string}>
+     */
+    public static function tamperedRuns(): iterable
+    {
+        yield 'no receipt' => ['no-polyfill', [], 255, 'Psalm wrote no receipt'];
+
+        yield 'a receipt of another invocation' => ['nonce', [], 255, 'The receipt belongs to another invocation.'];
+
+        yield 'a receipt of another schema' => ['schema', [], 255, 'The receipt is not one this psalm-tester reads: schema 99'];
+
+        yield 'a receipt without witnesses' => ['no-witnesses', [], 255, 'The receipt is not one this psalm-tester reads: witnesses or held is missing'];
+
+        yield 'a witness at a negative offset' => ['bad-offset', [], 255, 'are not keyed by a source offset'];
+
+        yield 'an error Psalm held back for its group' => ['held', [], 2, 'Answer.php:7 ExampleForbiddenCall'];
+
+        yield 'an expectation edited after the analysis' => ['edit-after', [], 255, 'fixtures/Answer.php changed while Psalm analysed the suite'];
+
+        yield 'exit code 2 with only a stderr reason' => ['exit2', ['fixtures/Forbidden.php' => "<?php\n"], 2, 'Type coverage 1.00% is below the minimum of 90.00%'];
+    }
+
+    /**
+     * @param array<string, string> $files
+     */
+    #[DataProvider('tamperedRuns')]
+    public function testATamperedRunNeverPasses(string $tamper, array $files, int $expectedExitCode, string $expectedOutput): void
+    {
+        \putenv('TAMPER=' . $tamper);
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $this->exampleCopy($files)]);
+
+        self::assertSame($expectedExitCode, $exitCode, $out);
+        self::assertStringContainsString($expectedOutput, $out);
+    }
+
+    public function testTheWorstExitCodeOfSeveralSuitesWins(): void
+    {
+        $passing = $this->exampleCopy();
+        $wrong = $this->exampleCopy(['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"]);
+        $unchecked = $this->exampleCopy(['fixtures/Dead.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nfunction dead(): void\n{\n    return;\n    assertType('int', 1);\n}\n"]);
+
+        self::assertSame(2, self::cli(['run', $passing, $wrong])[0]);
+        self::assertSame(255, self::cli(['run', $wrong, $unchecked, $passing])[0]);
+    }
+
+    /**
+     * @return iterable<string, array{list<string>, string}>
+     */
+    public static function invalidCommands(): iterable
+    {
+        yield 'an empty directory inside fixtures/' => [['run', '{suite}/fixtures/Empty'], 'selects no fixture of suite'];
+
+        yield 'a file that is not a fixture' => [['run', '{suite}/notes.md'], 'selects no fixture of suite'];
+
+        yield 'an option of another command' => [['run', '--config=psalm.xml', '{suite}'], 'run takes no --config option.'];
+    }
+
+    /**
+     * @param list<string> $args
+     */
+    #[DataProvider('invalidCommands')]
+    public function testAnInvalidCommandIsAUsageError(array $args, string $expectedError): void
+    {
+        $suite = $this->exampleCopy(['notes.md' => "notes\n", 'fixtures/Empty/.keep' => '']);
+
+        [$exitCode, , $err] = self::cli(\array_map(static fn(string $arg): string => \str_replace('{suite}', $suite, $arg), $args));
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString($expectedError, $err);
+    }
+
+    public function testUnexpectedInfosOfAPassingSupportFileAreShown(): void
+    {
+        $suite = $this->exampleCopy([
+            'psalm.xml' => \str_replace('</projectFiles>', '</projectFiles><issueHandlers><MissingReturnType errorLevel="info"/></issueHandlers>', self::config()),
+            'support/info.php' => "<?php\n\n/** @psalm-pure */\nfunction no_return_type()\n{\n    return 1;\n}\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('PASS       support/info.php', $out);
+        self::assertStringContainsString('unexpected info (does not fail) ' . $suite . '/support/info.php:4 MissingReturnType', $out);
     }
 
     public function testAnUnexpectedErrorInSupportFailsEvenWhenOneFixtureIsDisplayed(): void
@@ -122,26 +274,6 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString('PASS       fixtures/Answer.php', $out);
         self::assertStringNotContainsString('Wrong.php', $out);
         self::assertStringContainsString('Not displayed: 1 failed and 0 unchecked fixtures.', $out);
-    }
-
-    public function testNoReceiptNeverPasses(): void
-    {
-        \putenv('TAMPER=no-polyfill');
-
-        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, self::EXAMPLE]);
-
-        self::assertSame(255, $exitCode, $out);
-        self::assertStringContainsString('Psalm wrote no receipt', $out);
-    }
-
-    public function testAReceiptFromAnotherInvocationNeverPasses(): void
-    {
-        \putenv('TAMPER=nonce');
-
-        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, self::EXAMPLE]);
-
-        self::assertSame(255, $exitCode, $out);
-        self::assertStringContainsString('The receipt belongs to another invocation.', $out);
     }
 
     public function testJsonFormatGivesPerFixtureVerdictsAndReasons(): void

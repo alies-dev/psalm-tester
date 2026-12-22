@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Tests\Suite;
 
 use AliesDev\PsalmTester\Suite\SourceIndex;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class SourceIndexTest extends TestCase
@@ -52,6 +53,39 @@ final class SourceIndexTest extends TestCase
             ],
             $index->sites,
         );
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function callForms(): iterable
+    {
+        yield 'an aliased import' => ["<?php\nuse function Psalm\\Testing\\assertType as same;\nsame('int', 1);\n", 1];
+
+        yield 'a grouped import' => ["<?php\nnamespace App;\nuse function Psalm\\Testing\\{assertType};\nassertType('int', 1);\n", 1];
+
+        yield 'a namespace import' => ["<?php\nnamespace App;\nuse Psalm\\Testing;\nTesting\\assertType('int', 1);\n", 1];
+
+        yield 'the Psalm\\Testing namespace itself' => ["<?php\nnamespace Psalm\\Testing;\nassertType('int', 1);\n", 1];
+
+        yield 'PHPStan\'s assertType' => ["<?php\nuse function PHPStan\\Testing\\assertType;\nassertType('int', 1);\n", 0];
+
+        yield 'an unimported name in a namespace' => ["<?php\nnamespace App;\nassertType('int', 1);\n", 0];
+
+        yield 'a method of that name' => ["<?php\n\\Psalm\\Testing\\assertType('int', \$o->assertType('x', 1));\n", 1];
+    }
+
+    #[DataProvider('callForms')]
+    public function testOnlyCallsThatResolveToPsalmTestingAssertTypeAreSites(string $code, int $sites): void
+    {
+        self::assertCount($sites, SourceIndex::fromContents($code)->sites);
+    }
+
+    public function testThePlaceholderIsTheExpectedArgumentByNameOrPosition(): void
+    {
+        $code = "<?php\n\\Psalm\\Testing\\assertType(value: '?', expected: '?');\n\\Psalm\\Testing\\assertType(value: 1, expected: 'int');\n";
+
+        self::assertSame([\strrpos($code, "'?'"), null], \array_column(SourceIndex::fromContents($code)->sites, 'placeholder'));
     }
 
     public function testMarkerTextDropsWhatAPhpCommentCannotHold(): void

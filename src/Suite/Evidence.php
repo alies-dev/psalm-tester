@@ -18,6 +18,7 @@ final readonly class Evidence
      * @param list<string> $plugins entry point classes Psalm registered
      * @param array<string, true> $completed real paths of the files whose analysis completed
      * @param array<string, array<int, list<Witness>>> $witnesses real path => call offset => witnesses
+     * @param list<string> $problems mismatches of the run itself: a failed policy, an exit code no issue explains
      */
     public function __construct(
         public ?string $failure,
@@ -26,5 +27,6 @@ final readonly class Evidence
         public array $plugins = [],
         public array $completed = [],
         public array $witnesses = [],
+        public array $problems = [],
     ) {}
 }

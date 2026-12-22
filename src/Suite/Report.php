@@ -64,7 +64,7 @@ final readonly class Report
                     ++$counts[$verdict->value];
                 }
 
-                if ($file->support ? $verdict === Verdict::Pass : !self::displayed($file->file, $run['display'])) {
+                if ($file->support ? $verdict === Verdict::Pass && $file->notes === [] : !self::displayed($file->file, $run['display'])) {
                     if (!$file->support && $verdict !== Verdict::Pass) {
                         ++$hidden[$verdict->value];
                     }

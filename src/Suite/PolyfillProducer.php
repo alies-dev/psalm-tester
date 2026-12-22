@@ -74,28 +74,129 @@ final readonly class PolyfillProducer implements Producer
         }
 
         try {
-            /** @var array{nonce: string, psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>} $data */
+            /** @var mixed $data */
             $data = \json_decode($receiptJson, true, flags: \JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             return new Evidence($failure ?? 'The receipt is not JSON: ' . $e->getMessage(), $issues);
         }
 
-        if (($data['nonce'] ?? null) !== $nonce) {
+        if (!\is_array($data) || ($data['nonce'] ?? null) !== $nonce) {
             return new Evidence($failure ?? 'The receipt belongs to another invocation.', $issues);
+        }
+
+        $receipt = self::validate($data);
+
+        if (\is_string($receipt)) {
+            return new Evidence($failure ?? 'The receipt is not one this psalm-tester reads: ' . $receipt, $issues);
         }
 
         $completed = [];
         $witnesses = [];
 
-        foreach ($data['completed'] as $file) {
+        foreach ($receipt['completed'] as $file) {
             $completed[IssueFormatter::fileKey($file)] = true;
         }
 
-        foreach ($data['witnesses'] as $file => $byOffset) {
+        foreach ($receipt['witnesses'] as $file => $byOffset) {
             $witnesses[IssueFormatter::fileKey($file)] = $byOffset;
         }
 
-        return new Evidence($failure, $issues, $data['psalm'], $data['plugins'], $completed, $witnesses);
+        foreach ($issues === null ? [] : $receipt['held'] as $held) {
+            $issues[] = new ReportedIssue(IssueFormatter::fileKey($held['file']), $held['line'], $held['column'], $held['type'], $held['message'], $held['severity'] === 'error');
+        }
+
+        $problems = $receipt['policy'];
+        $explained = $problems !== [];
+
+        foreach ($issues ?? [] as $issue) {
+            $explained = $explained || $issue->isError;
+        }
+
+        // Psalm exits 2 for errors and for policies such as minTypeCoverage; with neither in sight the
+        // reason is only on stderr, and the run must not pass.
+        if ($exitCode === 2 && $issues !== null && !$explained) {
+            $problems[] = "Psalm exited with code 2 without reporting an error.\n" . (\trim($stderr) === '' ? '(no stderr)' : \rtrim($stderr));
+        }
+
+        return new Evidence($failure, $issues, $receipt['psalm'], $receipt['plugins'], $completed, $witnesses, $problems);
+    }
+
+    /**
+     * Checks every field the verifier relies on, so a receipt of another version or a damaged one
+     * never stands in for evidence.
+     *
+     * @param array<array-key, mixed> $data
+     * @return array{psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>, held: list<array{file: string, line: int, column: int, type: string, message: string, severity: string}>, policy: list<string>}|string
+     */
+    private static function validate(array $data): array|string
+    {
+        if (($data['schema'] ?? null) !== VerifyPlugin::SCHEMA || ($data['polyfill'] ?? null) !== VerifyPlugin::VERSION) {
+            return \sprintf('schema %s of polyfill %s, expected schema %d of polyfill %s', (string) \json_encode($data['schema'] ?? null), (string) \json_encode($data['polyfill'] ?? null), VerifyPlugin::SCHEMA, VerifyPlugin::VERSION);
+        }
+
+        $strings = static fn(mixed $list): bool => \is_array($list) && \array_is_list($list) && \array_filter($list, 'is_string') === $list;
+
+        if (!\is_string($data['psalm'] ?? null) || !$strings($data['plugins'] ?? null) || !$strings($data['completed'] ?? null) || !$strings($data['policy'] ?? null)) {
+            return 'psalm, plugins, completed or policy is missing or not a string list';
+        }
+
+        $witnesses = $data['witnesses'] ?? null;
+        $heldBack = $data['held'] ?? null;
+
+        if (!\is_array($witnesses) || !\is_array($heldBack) || !\array_is_list($heldBack)) {
+            return 'witnesses or held is missing';
+        }
+
+        foreach ($witnesses as $file => $byOffset) {
+            if (!\is_string($file) || !\is_array($byOffset)) {
+                return 'witnesses are not keyed by file';
+            }
+
+            /** @var mixed $list */
+            foreach ($byOffset as $offset => $list) {
+                if (!\is_int($offset) || $offset < 0 || !\is_array($list) || $list === [] || !\array_is_list($list)) {
+                    return \sprintf('witnesses of %s are not keyed by a source offset', $file);
+                }
+
+                /** @var mixed $witness */
+                foreach ($list as $witness) {
+                    if (!self::isWitness($witness)) {
+                        return \sprintf('a witness of %s at offset %d is malformed', $file, $offset);
+                    }
+                }
+            }
+        }
+
+        /** @var mixed $held */
+        foreach ($heldBack as $held) {
+            if (!\is_array($held) || !\is_string($held['file'] ?? null) || !\is_int($held['line'] ?? null) || !\is_int($held['column'] ?? null)
+                || !\is_string($held['type'] ?? null) || !\is_string($held['message'] ?? null) || !\in_array($held['severity'] ?? null, ['error', 'info'], true)) {
+                return 'a held back issue is malformed';
+            }
+        }
+
+        /** @var array{psalm: string, plugins: list<string>, completed: list<string>, witnesses: array<string, array<int, list<Witness>>>, held: list<array{file: string, line: int, column: int, type: string, message: string, severity: string}>, policy: list<string>} */
+        return $data;
+    }
+
+    private static function isWitness(mixed $witness): bool
+    {
+        if (!\is_array($witness)) {
+            return false;
+        }
+
+        /** @var mixed $line */
+        $line = $witness['line'] ?? null;
+        /** @var mixed $reason */
+        $reason = $witness['reason'] ?? null;
+        /** @var mixed $bless */
+        $bless = $witness['bless'] ?? null;
+
+        return \is_string($witness['expected'] ?? null) && \is_string($witness['actual'] ?? null)
+            && \in_array($witness['verdict'] ?? null, ['same', 'different', 'invalid', 'placeholder'], true)
+            && \is_int($line) && $line > 0
+            && \array_key_exists('reason', $witness) && ($reason === null || \is_string($reason))
+            && \array_key_exists('bless', $witness) && ($bless === null || \is_string($bless));
     }
 
     /**

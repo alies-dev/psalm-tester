@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Suite;
 
+use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
+
 /**
  * Checks a suite's evidence against its inventory: completion per file, a witness per assertType()
  * site, registered plugins, a positive control, and markers matched one to one with issues.
@@ -15,14 +17,16 @@ namespace AliesDev\PsalmTester\Suite;
  */
 final readonly class Verifier
 {
-    private const CARRIER = 'PsalmTesterWitness';
-
     /**
      * @param string $root paths in messages are relative to it
      */
     public function __construct(private string $root) {}
 
-    public function verify(Suite $suite, Evidence $evidence): SuiteResult
+    /**
+     * @param array<string, string> $sources the bytes of the suite's files taken before the run
+     * @param list<string> $drift how the suite changed while Psalm analysed it
+     */
+    public function verify(Suite $suite, Evidence $evidence, array $sources, array $drift): SuiteResult
     {
         $problems = [];
         $notes = [];
@@ -30,6 +34,20 @@ final readonly class Verifier
 
         if ($failed) {
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => $evidence->failure];
+        }
+
+        foreach ($drift as $change) {
+            $problems[] = ['verdict' => Verdict::Unchecked, 'message' => $change . ' while Psalm analysed the suite, so the result is not about these files.'];
+        }
+
+        foreach ($evidence->problems as $problem) {
+            $problems[] = ['verdict' => Verdict::Fail, 'message' => $problem];
+        }
+
+        foreach (\array_keys($evidence->witnesses) as $file) {
+            if (!$failed && !$suite->contains($file)) {
+                $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('assertType() was analysed in %s, which is not a fixture or support file of this suite.', $this->relative($file))];
+            }
         }
 
         if ($suite->pluginClasses === []) {
@@ -48,7 +66,7 @@ final readonly class Verifier
         foreach ($evidence->issues ?? [] as $issue) {
             $reportedTypes[$issue->type] = true;
 
-            if ($issue->type === self::CARRIER) {
+            if ($issue->type === VerifyPlugin::CARRIER) {
                 $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'A polyfill witness reached the report, so the issue set is not the one the configuration gives.'];
             } elseif ($suite->contains($issue->file)) {
                 $issuesByFile[$issue->file][] = $issue;
@@ -64,7 +82,7 @@ final readonly class Verifier
 
         foreach ([...$suite->fixtures, ...$suite->support] as $file) {
             $support = \in_array($file, $suite->support, true);
-            $index = SourceIndex::fromFile($file);
+            $index = SourceIndex::fromContents($sources[$file] ?? '');
             $positiveControl = $positiveControl || (!$support && $index->hasExpectations());
             $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes);
         }
@@ -95,7 +113,10 @@ final readonly class Verifier
         if ($evidence->failure !== null) {
             $unchecked[] = 'The suite run proved nothing, see the suite problem.';
         } elseif (!isset($evidence->completed[$file])) {
-            $unchecked[] = \sprintf('%s: Psalm did not analyse this file (excluded by ignoreFiles, a crash or a lost worker).', $this->relative($file));
+            $parseErrors = \array_filter($issues, static fn(ReportedIssue $issue): bool => $issue->type === 'ParseError');
+            $unchecked[] = $parseErrors !== []
+                ? \sprintf('%s: Psalm could not parse this file, so it analysed none of it.', $this->relative($file))
+                : \sprintf('%s: Psalm did not analyse this file as a project file (excluded by ignoreFiles, outside projectFiles, a crash or a lost worker).', $this->relative($file));
         }
 
         foreach ($index->malformed as $malformed) {
@@ -105,6 +126,21 @@ final readonly class Verifier
         if ($evidence->failure === null && isset($evidence->completed[$file])) {
             foreach ($index->sites as $site) {
                 $this->checkSite($site, $evidence->witnesses[$file][$site['offset']] ?? [], $at, $unchecked, $failures);
+            }
+        }
+
+        foreach ($index->strings as $line) {
+            $failures[] = \sprintf('%s: Psalm\\Testing\\assertType named in a string checks nothing (Psalm may not analyse such a call): call it by name.', $at($line));
+        }
+
+        $sites = \array_column($index->sites, 'offset', 'offset');
+
+        foreach ($evidence->failure === null ? $evidence->witnesses[$file] ?? [] : [] as $offset => $witnesses) {
+            if (!isset($sites[$offset])) {
+                $failures[] = \sprintf(
+                    '%s: assertType() was analysed in a call psalm-tester cannot read from the source (a string or first-class callable, or a name it cannot resolve), so it checks nothing: call it by name, assertType() or \\Psalm\\Testing\\assertType().',
+                    $at($witnesses[0]['line']),
+                );
             }
         }
 

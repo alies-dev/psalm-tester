@@ -6,7 +6,9 @@ namespace AliesDev\PsalmTester\Suite;
 
 /**
  * The expectations of one file, read from PHP tokens: `// error:` markers (comment tokens only)
- * and assertType() call sites keyed by the byte offset of the call.
+ * and the calls that name Psalm\Testing\assertType(), keyed by the byte offset of the call. Names
+ * resolve like PHP resolves them: namespace, `use function` (aliases included) and `use` imports for
+ * qualified names, so another namespace's assertType() is not a site.
  *
  * A trailing marker applies to its own line; a marker on a line of its own applies to the next
  * line of code, so stacked marker lines all apply to that line.
@@ -15,32 +17,26 @@ namespace AliesDev\PsalmTester\Suite;
  * @psalm-type Marker = array{line: int, type: string, text: ?string, offset: int, comment: string}
  * @psalm-type Site = array{offset: int, line: int, placeholder: ?int}
  * @psalm-type Malformed = array{line: int, comment: string, problem: string}
+ * @psalm-type Token = array{id: ?int, text: string, offset: int, line: int}
  */
 final readonly class SourceIndex
 {
     public const PLACEHOLDER = '?';
+    private const FUNCTION = 'psalm\\testing\\asserttype';
 
     /**
      * @param list<Marker> $markers type '?' is a placeholder
-     * @param list<Site> $sites placeholder: offset of an `'?'` first argument
+     * @param list<Site> $sites placeholder: offset of an `'?'` $expected argument
      * @param list<Malformed> $malformed
+     * @param list<int> $strings lines naming Psalm\Testing\assertType in a string, a call Psalm may not analyse
      */
     private function __construct(
+        public string $contents,
         public array $markers,
         public array $sites,
         public array $malformed,
+        public array $strings,
     ) {}
-
-    public static function fromFile(string $path): self
-    {
-        $contents = @\file_get_contents($path);
-
-        if ($contents === false) {
-            throw new \RuntimeException(\sprintf('Failed to read %s.', $path));
-        }
-
-        return self::fromContents($contents);
-    }
 
     public static function fromContents(string $contents): self
     {
@@ -59,16 +55,35 @@ final readonly class SourceIndex
         $markers = [];
         $sites = [];
         $malformed = [];
+        $strings = [];
         /** @var list<array{int, array{type: string, text: ?string, offset: int, comment: string}}> $pending own line, marker without its target line */
         $pending = [];
         $lastLine = 0;
         $previous = null;
+        $depth = 0;
+        $useDepth = 0;
+        $namespace = '';
+        /** @var array{function: array<string, string>, class: array<string, string>} $imports lowercase alias => lowercase name */
+        $imports = ['function' => [], 'class' => []];
 
         foreach ($tokens as $i => $token) {
             $id = $token['id'];
 
             if ($id === \T_WHITESPACE) {
                 continue;
+            }
+
+            if ($token['text'] === '{' || $id === \T_CURLY_OPEN || $id === \T_DOLLAR_OPEN_CURLY_BRACES) {
+                ++$depth;
+            } elseif ($token['text'] === '}') {
+                --$depth;
+            } elseif ($id === \T_NAMESPACE && ($next = self::nextSignificant($tokens, $i)) !== null && \in_array($tokens[$next]['id'], [\T_STRING, \T_NAME_QUALIFIED, null], true)) {
+                $namespace = $tokens[$next]['id'] === null ? '' : \strtolower($tokens[$next]['text']);
+                $braced = $tokens[$next]['text'] === '{' || $tokens[self::nextSignificant($tokens, $next) ?? $next]['text'] === '{';
+                $useDepth = $braced ? $depth + 1 : $depth;
+                $imports = ['function' => [], 'class' => []];
+            } elseif ($id === \T_USE && $depth === $useDepth && ($tokens[self::nextSignificant($tokens, $i) ?? $i]['text'] ?? '') !== '(') {
+                $imports = self::imports($tokens, $i, $imports);
             }
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*error:(.*)$/s', $token['text'], $match) === 1) {
@@ -103,7 +118,11 @@ final readonly class SourceIndex
 
             $pending = [];
 
-            if (self::isAssertTypeCall($tokens, $i, $previous)) {
+            if ($id === \T_CONSTANT_ENCAPSED_STRING && \strtolower(\ltrim(\str_replace('\\\\', '\\', \substr($token['text'], 1, -1)), '\\')) === self::FUNCTION) {
+                $strings[] = $token['line'];
+            }
+
+            if (self::isAssertTypeCall($tokens, $i, $previous, $namespace, $imports)) {
                 $sites[] = ['offset' => $token['offset'], 'line' => $token['line'], 'placeholder' => self::placeholderOffset($tokens, $i)];
             }
 
@@ -114,7 +133,7 @@ final readonly class SourceIndex
             $malformed[] = ['line' => $line, 'comment' => $marker['comment'], 'problem' => 'no line of code follows this marker'];
         }
 
-        return new self($markers, $sites, $malformed);
+        return new self($contents, $markers, $sites, $malformed, $strings);
     }
 
     public function hasExpectations(): bool
@@ -151,20 +170,87 @@ final readonly class SourceIndex
     }
 
     /**
-     * @param list<array{id: ?int, text: string, offset: int, line: int}> $tokens
+     * The imports of one `use` statement added to $imports: `use function A\b [as c]`, `use A\B [as C]`
+     * and their group forms.
+     *
+     * @param list<Token> $tokens
+     * @param array{function: array<string, string>, class: array<string, string>} $imports
+     * @return array{function: array<string, string>, class: array<string, string>}
      */
-    private static function isAssertTypeCall(array $tokens, int $i, int|string|null $previous): bool
+    private static function imports(array $tokens, int $i, array $imports): array
+    {
+        $kind = 'class';
+        $prefix = '';
+        $name = null;
+        $itemKind = null;
+
+        for ($j = self::nextSignificant($tokens, $i); $j !== null; $j = self::nextSignificant($tokens, $j)) {
+            $token = $tokens[$j];
+
+            if ($token['id'] === \T_FUNCTION || $token['id'] === \T_CONST) {
+                $name === null && $prefix === '' ? $kind = \strtolower($token['text']) : $itemKind = \strtolower($token['text']);
+            } elseif (\in_array($token['id'], [\T_STRING, \T_NAME_QUALIFIED, \T_NAME_FULLY_QUALIFIED], true) && $name === null) {
+                $name = \strtolower(\ltrim($token['text'], '\\'));
+            } elseif ($token['id'] === \T_NS_SEPARATOR && $name !== null) {
+                $prefix = $name . '\\';
+                $name = null;
+            } elseif ($token['id'] === \T_AS) {
+                $alias = self::nextSignificant($tokens, $j);
+                $imports = self::import($imports, $itemKind ?? $kind, $prefix . (string) $name, $alias === null ? '' : \strtolower($tokens[$alias]['text']));
+                $name = null;
+                $itemKind = null;
+                $j = $alias ?? $j;
+            } elseif (\in_array($token['text'], [',', '}', ';'], true)) {
+                if ($name !== null) {
+                    $imports = self::import($imports, $itemKind ?? $kind, $prefix . $name, \substr((string) \strrchr('\\' . $name, '\\'), 1));
+                }
+
+                $name = null;
+                $itemKind = null;
+
+                if ($token['text'] === ';') {
+                    break;
+                }
+            }
+        }
+
+        return $imports;
+    }
+
+    /**
+     * @param array{function: array<string, string>, class: array<string, string>} $imports
+     * @return array{function: array<string, string>, class: array<string, string>}
+     */
+    private static function import(array $imports, string $kind, string $name, string $alias): array
+    {
+        if ($kind === 'function' || $kind === 'class') {
+            $imports[$kind][$alias] = $name;
+        }
+
+        return $imports;
+    }
+
+    /**
+     * @param list<Token> $tokens
+     * @param array{function: array<string, string>, class: array<string, string>} $imports
+     */
+    private static function isAssertTypeCall(array $tokens, int $i, int|string|null $previous, string $namespace, array $imports): bool
     {
         $token = $tokens[$i];
         $name = \strtolower($token['text']);
-        $isName = match ($token['id']) {
-            \T_STRING => $name === 'asserttype',
-            \T_NAME_FULLY_QUALIFIED => $name === '\psalm\testing\asserttype',
-            \T_NAME_QUALIFIED => \str_ends_with($name, '\asserttype'),
-            default => false,
+        $qualify = static fn(string $relative): string => $namespace === '' ? $relative : $namespace . '\\' . $relative;
+        $first = \strstr($name, '\\', true);
+        $resolved = match ($token['id']) {
+            \T_STRING => $imports['function'][$name] ?? $qualify($name),
+            \T_NAME_FULLY_QUALIFIED => \substr($name, 1),
+            \T_NAME_RELATIVE => $qualify(\substr($name, \strlen('namespace\\'))),
+            \T_NAME_QUALIFIED => isset($imports['class'][(string) $first])
+                ? $imports['class'][(string) $first] . \substr($name, \strlen((string) $first))
+                : $qualify($name),
+            default => null,
         };
 
-        if (!$isName || \in_array($previous, [\T_OBJECT_OPERATOR, \T_NULLSAFE_OBJECT_OPERATOR, \T_DOUBLE_COLON, \T_FUNCTION, \T_NEW, \T_CONST], true)) {
+        if ($resolved !== self::FUNCTION || \in_array($previous, [\T_OBJECT_OPERATOR, \T_NULLSAFE_OBJECT_OPERATOR, \T_DOUBLE_COLON, \T_FUNCTION, \T_NEW, \T_CONST], true)) {
             return false;
         }
 
@@ -174,24 +260,63 @@ final readonly class SourceIndex
     }
 
     /**
-     * @param list<array{id: ?int, text: string, offset: int, line: int}> $tokens
+     * The offset of the `'?'` string bound to $expected, by name or as the first positional argument.
+     *
+     * @param list<Token> $tokens
      */
     private static function placeholderOffset(array $tokens, int $i): ?int
     {
         $open = self::nextSignificant($tokens, $i);
-        $argument = $open === null ? null : self::nextSignificant($tokens, $open);
+        $arguments = [];
+        $current = [];
+        $nesting = 0;
 
-        if ($argument === null || $tokens[$argument]['id'] !== \T_CONSTANT_ENCAPSED_STRING || !\in_array($tokens[$argument]['text'], ["'?'", '"?"'], true)) {
+        for ($j = $open === null ? null : self::nextSignificant($tokens, $open); $j !== null; $j = self::nextSignificant($tokens, $j)) {
+            $text = $tokens[$j]['text'];
+
+            if ($nesting === 0 && ($text === ',' || $text === ')')) {
+                $arguments[] = $current;
+                $current = [];
+
+                if ($text === ')') {
+                    break;
+                }
+
+                continue;
+            }
+
+            $nesting += \in_array($text, ['(', '[', '{'], true) || \in_array($tokens[$j]['id'], [\T_CURLY_OPEN, \T_DOLLAR_OPEN_CURLY_BRACES], true) ? 1 : (\in_array($text, [')', ']', '}'], true) ? -1 : 0);
+            $current[] = $j;
+        }
+
+        $expected = null;
+        $position = 0;
+
+        foreach ($arguments as $argument) {
+            if ($argument === [] || $tokens[$argument[0]]['id'] === \T_ELLIPSIS) {
+                return null;
+            }
+
+            $named = \count($argument) > 2 && $tokens[$argument[1]]['text'] === ':';
+            $name = $named ? \strtolower($tokens[$argument[0]]['text']) : ($position < 2 ? ['expected', 'value'][$position] : null);
+            $position += $named ? 0 : 1;
+
+            if ($name === 'expected') {
+                $expected = $named ? \array_slice($argument, 2) : $argument;
+            }
+        }
+
+        if ($expected === null || \count($expected) !== 1) {
             return null;
         }
 
-        $comma = self::nextSignificant($tokens, $argument);
+        $token = $tokens[$expected[0]];
 
-        return $comma !== null && $tokens[$comma]['text'] === ',' ? $tokens[$argument]['offset'] : null;
+        return $token['id'] === \T_CONSTANT_ENCAPSED_STRING && \in_array($token['text'], ["'?'", '"?"'], true) ? $token['offset'] : null;
     }
 
     /**
-     * @param list<array{id: ?int, text: string, offset: int, line: int}> $tokens
+     * @param list<Token> $tokens
      */
     private static function nextSignificant(array $tokens, int $i): ?int
     {

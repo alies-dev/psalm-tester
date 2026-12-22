@@ -66,6 +66,13 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm'], 'migrate' => ['config']][$command] ?? [];
+
+        foreach (\array_keys($options) as $option) {
+            if (!\in_array($option, $allowed, true)) {
+                return $this->usageError(\sprintf('%s takes no --%s option.', (string) $command, $option));
+            }
+        }
 
         try {
             return match ($command) {
@@ -92,7 +99,10 @@ final readonly class Cli
         $runs = [];
 
         foreach ($selection as $item) {
-            $runs[] = ['result' => $verifier->verify($item['suite'], $producer->produce($item['suite'])), 'display' => $item['display']];
+            $suite = $item['suite'];
+            $sources = $suite->snapshot();
+            $evidence = $producer->produce($suite);
+            $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources)), 'display' => $item['display']];
         }
 
         return new Report($verifier, $runs);
@@ -128,6 +138,12 @@ final readonly class Cli
         foreach ($paths as $path) {
             $suite = Suite::containing($this->absolute($path));
             $real = (string) \realpath($this->absolute($path));
+            $selected = \array_filter($suite->fixtures, static fn(string $fixture): bool => $fixture === $real || \str_starts_with($fixture, $real . '/'));
+
+            if ($real !== $suite->directory && $real !== $suite->config && $selected === []) {
+                throw new \InvalidArgumentException(\sprintf('%s selects no fixture of suite %s.', $path, $this->relative($suite->directory)));
+            }
+
             $display = \array_key_exists($suite->directory, $selection) ? $selection[$suite->directory]['display'] : [];
 
             if ($display !== null) {
@@ -138,6 +154,38 @@ final readonly class Cli
         }
 
         return \array_values($selection);
+    }
+
+    /**
+     * How the suite differs from $sources now: changed, added or removed files, psalm.xml included.
+     *
+     * @param array<string, string> $sources
+     * @return list<string>
+     */
+    private function drift(Suite $suite, array $sources): array
+    {
+        try {
+            $now = Suite::load($suite->directory)->snapshot();
+        } catch (\RuntimeException|\InvalidArgumentException $e) {
+            return [$e->getMessage()];
+        }
+
+        $drift = [];
+
+        foreach ($sources + $now as $file => $_) {
+            $change = match (true) {
+                !isset($now[$file]) => 'was removed',
+                !isset($sources[$file]) => 'appeared',
+                $now[$file] !== $sources[$file] => 'changed',
+                default => null,
+            };
+
+            if ($change !== null) {
+                $drift[] = $this->relative($file) . ' ' . $change;
+            }
+        }
+
+        return $drift;
     }
 
     public function absolute(string $path): string

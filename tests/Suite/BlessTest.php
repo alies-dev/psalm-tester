@@ -18,6 +18,7 @@ final class BlessTest extends SuiteTestCase
 
         assertType('?', example_answer());
         assertType('?', [new Box()]);
+        assertType(value: example_answer(), expected: '?');
         $_ = example_forbidden(); // error: ?
 
         PHP;
@@ -42,6 +43,7 @@ final class BlessTest extends SuiteTestCase
 
             assertType('42', example_answer());
             assertType('list{Box}', [new Box()]);
+            assertType(value: example_answer(), expected: '42');
             $_ = example_forbidden(); // error: ExampleForbiddenCall "example_forbidden() must not be called"
 
             PHP, \file_get_contents($fixture));
@@ -68,7 +70,7 @@ final class BlessTest extends SuiteTestCase
         [$exitCode, , $err] = self::cli(['bless', $fixture]);
 
         self::assertSame(1, $exitCode);
-        self::assertStringContainsString('Bless.php:16: the placeholder was never analysed', $err);
+        self::assertStringContainsString('Bless.php:17: the placeholder was never analysed', $err);
         self::assertSame($contents, \file_get_contents($fixture));
     }
 
@@ -81,6 +83,32 @@ final class BlessTest extends SuiteTestCase
 
         self::assertSame(1, $exitCode);
         self::assertStringContainsString('Bless.php:3: `// error: ?` needs exactly one candidate issue on its line, found 0', $err);
+        self::assertSame($contents, \file_get_contents($fixture));
+    }
+
+    public function testBlessRefusesWhileAnotherFixtureOfTheSuiteIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Bless.php' => self::PLACEHOLDERS,
+            'fixtures/Dead.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nfunction dead(): void\n{\n    return;\n    assertType('int', 1);\n}\n",
+        ]);
+
+        [$exitCode, , $err] = self::cli(['bless', $suite . '/fixtures/Bless.php']);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('is incomplete', $err);
+        self::assertSame(self::PLACEHOLDERS, \file_get_contents($suite . '/fixtures/Bless.php'));
+    }
+
+    public function testBlessRefusesATypeItCannotWriteInTheScope(): void
+    {
+        $contents = "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('?', new class {});\n";
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => $contents]) . '/fixtures/Bless.php';
+
+        [$exitCode, , $err] = self::cli(['bless', $fixture]);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('Bless.php:5: the witnessed type is not concrete in this scope', $err);
         self::assertSame($contents, \file_get_contents($fixture));
     }
 }

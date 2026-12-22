@@ -37,7 +37,7 @@ final readonly class Bless
             throw new \InvalidArgumentException('bless takes one or more fixture files.');
         }
 
-        $hashes = [];
+        $named = [];
 
         foreach ($paths as $path) {
             $file = (string) \realpath($this->cli->absolute($path));
@@ -46,12 +46,12 @@ final readonly class Bless
                 throw new \InvalidArgumentException(\sprintf('%s is not a fixture of its suite.', $path));
             }
 
-            $hashes[$file] = (string) \sha1_file($file);
+            $named[$file] = true;
         }
 
-        $selection = $this->cli->select($paths);
-        $report = $this->cli->analyse($psalm, $selection);
+        $report = $this->cli->analyse($psalm, $this->cli->select($paths));
         $edits = [];
+        $analysed = [];
         $problems = [];
 
         foreach ($report->results() as $result) {
@@ -60,7 +60,8 @@ final readonly class Bless
             }
 
             foreach ($result->files as $file => $fileResult) {
-                if (isset($hashes[$file])) {
+                if (isset($named[$file])) {
+                    $analysed[$file] = $fileResult->index->contents;
                     $edits[$file] = $this->edits($fileResult, $result->evidence->witnesses[$file] ?? [], $problems);
                 }
             }
@@ -80,26 +81,29 @@ final readonly class Bless
             return $report->exitCode();
         }
 
-        foreach (\array_keys($edits) as $file) {
-            if (\sha1_file($file) !== $hashes[$file]) {
-                return $this->refuse(\sprintf('%s changed during the run: bless writes nothing.', $file));
-            }
-        }
-
         foreach ($edits as $file => $fileEdits) {
-            $before = (string) \file_get_contents($file);
-            $after = $before;
+            // The edits are offsets into the bytes Psalm analysed: check those are still on disk.
+            $current = @\file_get_contents($file);
+
+            if ($current === false || $current !== $analysed[$file]) {
+                return $this->refuse(\sprintf('%s changed or became unreadable after the run: bless wrote nothing more.', $this->cli->relative($file)));
+            }
+
+            $after = $current;
             \krsort($fileEdits);
 
             foreach ($fileEdits as $offset => [$length, $replacement]) {
                 $after = \substr_replace($after, $replacement, $offset, $length);
             }
 
-            \fwrite($this->out, self::diff($this->cli->relative($file), $before, $after));
-            \file_put_contents($file, $after);
+            \fwrite($this->out, self::diff($this->cli->relative($file), $current, $after));
+
+            if (@\file_put_contents($file, $after) !== \strlen($after)) {
+                return $this->refuse(\sprintf('failed to write %s.', $this->cli->relative($file)));
+            }
         }
 
-        $rerun = $this->cli->analyse($psalm, $selection);
+        $rerun = $this->cli->analyse($psalm, $this->cli->select($paths));
         \fwrite($this->out, $rerun->text());
 
         return $rerun->exitCode();
@@ -142,7 +146,13 @@ final readonly class Bless
             $sameLine = \array_filter($result->index->markers, static fn(array $other): bool => $other['type'] === SourceIndex::PLACEHOLDER && $other['line'] === $marker['line']);
             $candidates = \array_values(\array_filter($result->unmatched, static fn(ReportedIssue $issue): bool => $issue->line === $marker['line']));
 
-            if (\count($candidates) !== 1 || \count($sameLine) !== 1) {
+            if (\count($sameLine) !== 1) {
+                $problems[] = \sprintf('%s: %d `// error: ?` placeholders on one line cannot tell their issues apart', $at($marker['line']), \count($sameLine));
+
+                continue;
+            }
+
+            if (\count($candidates) !== 1) {
                 $problems[] = \sprintf('%s: `// error: ?` needs exactly one candidate issue on its line, found %d', $at($marker['line']), \count($candidates));
 
                 continue;

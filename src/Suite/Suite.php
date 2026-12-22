@@ -70,6 +70,28 @@ final readonly class Suite
         }
     }
 
+    /**
+     * The bytes of every inventoried file and of psalm.xml, read now: the revision a run is about.
+     *
+     * @return array<string, string> real path => contents
+     */
+    public function snapshot(): array
+    {
+        $snapshot = [];
+
+        foreach ([$this->config, ...$this->fixtures, ...$this->support] as $file) {
+            $contents = @\file_get_contents($file);
+
+            if ($contents === false) {
+                throw new \RuntimeException(\sprintf('Failed to read %s.', $file));
+            }
+
+            $snapshot[$file] = $contents;
+        }
+
+        return $snapshot;
+    }
+
     public function contains(string $file): bool
     {
         return \in_array($file, $this->fixtures, true) || \in_array($file, $this->support, true);

@@ -3,19 +3,67 @@
 
 declare(strict_types=1);
 
-// Runs the project's real Psalm after tampering with what psalm-tester asks for, per TAMPER:
-//   no-polyfill  drops --plugin=<polyfill>, so no receipt is written
-//   nonce        changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
+// Runs the project's real Psalm after or before tampering with what psalm-tester relies on, per TAMPER:
+//   no-polyfill   drops --plugin=<polyfill>, so no receipt is written
+//   nonce         changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
+//   schema        the receipt claims another schema version
+//   no-witnesses  the receipt lacks its witnesses
+//   bad-offset    a witness is keyed by a negative offset
+//   held          the receipt reports a held back ExampleForbiddenCall on line 7 of fixtures/Answer.php,
+//                 as Psalm versions with issue groups do for a repeated occurrence
+//   edit-after    rewrites assertType('42' as assertType('43' (same offsets) once Psalm is done
+//   exit2         turns a clean exit into exit code 2 with only a stderr reason, as minTypeCoverage does
 
 $args = \array_slice($argv, 1);
 $env = \getenv();
+$tamper = (string) \getenv('TAMPER');
 
-if (\getenv('TAMPER') === 'no-polyfill') {
+if ($tamper === 'no-polyfill') {
     $args = \array_values(\array_filter($args, static fn(string $arg): bool => !\str_starts_with($arg, '--plugin=')));
-} elseif (\getenv('TAMPER') === 'nonce') {
+} elseif ($tamper === 'nonce') {
     $env['PSALM_TESTER_NONCE'] = 'another-invocation';
 }
 
 $process = \proc_open([\PHP_BINARY, \dirname(__DIR__, 2) . '/vendor/bin/psalm', ...$args], [0 => \STDIN, 1 => \STDOUT, 2 => \STDERR], $pipes, null, $env);
+$exitCode = \is_resource($process) ? \proc_close($process) : 1;
+$receiptPath = (string) \getenv('PSALM_TESTER_RECEIPT');
+/** @var array<string, mixed> $receipt */
+$receipt = \is_file($receiptPath) ? \json_decode((string) \file_get_contents($receiptPath), true) : [];
+/** @var list<string> $completed */
+$completed = $receipt['completed'] ?? [];
 
-exit(\is_resource($process) ? \proc_close($process) : 1);
+switch ($tamper) {
+    case 'schema':
+        $receipt['schema'] = 99;
+        break;
+    case 'no-witnesses':
+        unset($receipt['witnesses']);
+        break;
+    case 'bad-offset':
+        $receipt['witnesses'] = [$completed[0] => ['-1' => [['expected' => 'int', 'actual' => 'int', 'verdict' => 'same', 'reason' => null, 'bless' => null, 'line' => 1]]]];
+        break;
+    case 'held':
+        foreach ($completed as $file) {
+            if (\str_ends_with($file, '/fixtures/Answer.php')) {
+                $receipt['held'][] = ['file' => $file, 'line' => 7, 'column' => 1, 'type' => 'ExampleForbiddenCall', 'message' => 'example_forbidden() must not be called', 'severity' => 'error'];
+            }
+        }
+        break;
+    case 'edit-after':
+        foreach ($completed as $file) {
+            \file_put_contents($file, \str_replace("assertType('42'", "assertType('43'", (string) \file_get_contents($file)));
+        }
+        break;
+    case 'exit2':
+        if ($exitCode === 0) {
+            \fwrite(\STDERR, "Type coverage 1.00% is below the minimum of 90.00%\n");
+            $exitCode = 2;
+        }
+        break;
+}
+
+if (\in_array($tamper, ['schema', 'no-witnesses', 'bad-offset', 'held'], true)) {
+    \file_put_contents($receiptPath, \json_encode($receipt));
+}
+
+exit($exitCode);
