@@ -240,7 +240,7 @@ final class RunTest extends SuiteTestCase
 
         yield 'a witness at a negative offset' => ['bad-offset', [], 255, 'are not keyed by a source offset'];
 
-        yield 'an error Psalm held back for its group' => ['held', [], 2, 'Answer.php:7 ExampleForbiddenCall'];
+        yield 'an error Psalm held back for its group' => ['held', [], 2, 'Answer.php:7: unexpected ExampleForbiddenCall'];
 
         yield 'an expectation edited after the analysis' => ['edit-after', [], 255, 'fixtures/Answer.php changed while Psalm analysed the suite'];
 
@@ -308,7 +308,7 @@ final class RunTest extends SuiteTestCase
 
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString('PASS       support/info.php', $out);
-        self::assertStringContainsString('unexpected info (does not fail) ' . $suite . '/support/info.php:4 MissingReturnType', $out);
+        self::assertStringContainsString($suite . '/support/info.php:4: unexpected info (does not fail) MissingReturnType', $out);
     }
 
     public function testAnUnexpectedErrorInSupportFailsEvenWhenOneFixtureIsDisplayed(): void
@@ -319,8 +319,39 @@ final class RunTest extends SuiteTestCase
 
         self::assertSame(2, $exitCode, $out);
         self::assertStringContainsString('FAIL       support/broken.php', $out);
-        self::assertStringContainsString('broken.php:5 InvalidReturnStatement', $out);
+        self::assertStringContainsString('broken.php:5: unexpected InvalidReturnStatement', $out);
         self::assertStringNotContainsString('fixtures/Forbidden.php', $out);
+    }
+
+    public function testManyErrorsOutsideTheSuitesFilesPrintABoundedSummary(): void
+    {
+        $files = ['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"];
+
+        // 12 directories with 3 errors each: 12 (issue type, place) groups, 2 over the limit
+        for ($dir = 0; $dir < 12; ++$dir) {
+            for ($file = 0; $file < 3; ++$file) {
+                $files[\sprintf('lib/d%02d/F%d.php', $dir, $file)] = "<?php\n\n\$_ = example_forbidden();\n";
+            }
+        }
+
+        // a space in the path: the suggested command quotes it
+        $suite = $this->exampleCopy($files, 'my suite');
+        \file_put_contents($suite . '/psalm.xml', \str_replace('<directory name="support"/>', '<directory name="support"/><directory name="lib"/>', (string) \file_get_contents($suite . '/psalm.xml')));
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Wrong.php']);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('Wrong.php:5: assertType(): expected int, actual 42.', $out);
+        self::assertSame(11, \substr_count($out, "outside the suite's files"), $out);
+        self::assertStringContainsString(\sprintf("  FAIL       suite: 3 errors ExampleForbiddenCall outside the suite's files, in %s/lib/d00 (first: %s/lib/d00/F0.php:3)\n", $suite, $suite), $out);
+        self::assertStringContainsString("  FAIL       suite: 6 more errors outside the suite's files in 2 more (issue type, place) groups.\n", $out);
+        self::assertStringContainsString(\sprintf("Every issue with its message: vendor/bin/psalm-tester run --format=json '%s/fixtures/Wrong.php'\n", $suite), $out);
+        self::assertLessThan(20, \substr_count($out, "\n"), $out);
+
+        [$exitCode, $json] = self::cli(['run', '--format=json', $suite . '/fixtures/Wrong.php']);
+
+        self::assertSame(2, $exitCode, $json);
+        self::assertSame(36, \substr_count($json, "Unexpected error outside the suite's files: "), $json);
     }
 
     public function testOneFixtureNarrowsTheDisplayButNotTheAnalysis(): void

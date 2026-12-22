@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Tests\Suite;
 
+use AliesDev\PsalmTester\Suite\Bless;
+use PHPUnit\Framework\Attributes\DataProvider;
+
 final class BlessTest extends SuiteTestCase
 {
     private const PLACEHOLDERS = <<<'PHP'
@@ -60,16 +63,83 @@ final class BlessTest extends SuiteTestCase
         self::assertStringContainsString('PASS       fixtures/Bless.php', $out);
     }
 
-    public function testBlessRefusesToRunInCi(): void
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function ciProviders(): iterable
+    {
+        foreach (Bless::CI_PROVIDERS as $variable) {
+            yield $variable => [$variable];
+        }
+    }
+
+    #[DataProvider('ciProviders')]
+    public function testBlessRefusesUnderACiProviderEvenWithLocal(string $variable): void
     {
         $fixture = $this->exampleCopy(['fixtures/Bless.php' => self::PLACEHOLDERS]) . '/fixtures/Bless.php';
-        \putenv('CI=1');
+        \putenv($variable . '=true');
+
+        [$exitCode, , $err] = self::cli(['bless', '--local', $fixture]);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString(\sprintf('bless never runs in CI (%s is set)', $variable), $err);
+        self::assertSame(self::PLACEHOLDERS, \file_get_contents($fixture));
+    }
+
+    public function testAnEmptyProviderVariableIsSetToo(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => self::PLACEHOLDERS]) . '/fixtures/Bless.php';
+        \putenv('CI=true');
+        \putenv('GITHUB_ACTIONS=');
+
+        [$exitCode, , $err] = self::cli(['bless', '--local', $fixture]);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('bless never runs in CI (GITHUB_ACTIONS is set)', $err);
+        self::assertSame(self::PLACEHOLDERS, \file_get_contents($fixture));
+    }
+
+    public function testAnEmptyBareCiRefusesWithoutLocal(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => self::PLACEHOLDERS]) . '/fixtures/Bless.php';
+        \putenv('CI=');
 
         [$exitCode, , $err] = self::cli(['bless', $fixture]);
 
         self::assertSame(1, $exitCode);
-        self::assertStringContainsString('bless never runs in CI', $err);
+        self::assertStringContainsString('Pass --local if this run is one.', $err);
         self::assertSame(self::PLACEHOLDERS, \file_get_contents($fixture));
+    }
+
+    public function testBlessRefusesABareCiWithoutLocal(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => self::PLACEHOLDERS]) . '/fixtures/Bless.php';
+        \putenv('CI=true');
+
+        [$exitCode, , $err] = self::cli(['bless', $fixture]);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('Pass --local if this run is one.', $err);
+        self::assertSame(self::PLACEHOLDERS, \file_get_contents($fixture));
+    }
+
+    public function testBlessRunsUnderABareCiWithLocal(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => self::PLACEHOLDERS]) . '/fixtures/Bless.php';
+        \putenv('CI=true');
+
+        [$exitCode, $out, $err] = self::cli(['bless', '--local', $fixture]);
+
+        self::assertSame(0, $exitCode, $out . $err);
+        self::assertStringNotContainsString("assertType('?'", (string) \file_get_contents($fixture));
+    }
+
+    public function testRunTakesNoLocalOption(): void
+    {
+        [$exitCode, , $err] = self::cli(['run', '--local']);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('run takes no --local option.', $err);
     }
 
     public function testBlessRefusesAnUnwitnessedPlaceholder(): void

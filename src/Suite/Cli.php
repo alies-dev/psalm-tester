@@ -15,12 +15,13 @@ final readonly class Cli
     private const USAGE = <<<'TXT'
         Usage:
           psalm-tester run [--psalm=PATH] [--format=text|json] [PATH ...]
-          psalm-tester bless [--psalm=PATH] FIXTURE ...
+          psalm-tester bless [--psalm=PATH] [--local] FIXTURE ...
           psalm-tester migrate [--config=PSALM_XML] [--psalm=PATH] PHPT_DIR SUITE_DIR
 
         run      Analyses each suite (default: tests/psalm/*/psalm.xml) once. A fixture or a directory
                  inside fixtures/ narrows the display, never the analysis or the exit code.
         bless    Fills assertType('?', ...) and `// error: ?` placeholders from a complete run, then reruns.
+                 Refuses in CI; where only CI is set (an agent harness), --local says the run is local.
         migrate  Converts 0.4 .phpt fixtures into suite fixtures. --config: the psalm.xml the tests ran
                  with when --ARGS-- names none (default: the one bundled with psalm-tester 0.4).
 
@@ -33,11 +34,13 @@ final readonly class Cli
     /**
      * @param resource $out
      * @param resource $err
+     * @param string $program how the user invoked psalm-tester, for commands it suggests
      */
     public function __construct(
         string $cwd,
         private mixed $out,
         private mixed $err,
+        private string $program = 'psalm-tester',
     ) {
         $real = \realpath($cwd);
         $this->cwd = $real === false ? $cwd : $real;
@@ -54,6 +57,8 @@ final readonly class Cli
         foreach ($args as $arg) {
             if (\preg_match('/^--(psalm|format|config)=(.+)$/', $arg, $match) === 1) {
                 $options[$match[1]] = $match[2];
+            } elseif ($arg === '--local') {
+                $options['local'] = '';
             } elseif ($arg === '--help' || $arg === '-h') {
                 $operands = ['help'];
 
@@ -66,7 +71,7 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
-        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm'], 'migrate' => ['config', 'psalm']][$command] ?? [];
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm', 'local'], 'migrate' => ['config', 'psalm']][$command] ?? [];
 
         foreach (\array_keys($options) as $option) {
             if (!\in_array($option, $allowed, true)) {
@@ -77,7 +82,7 @@ final readonly class Cli
         try {
             return match ($command) {
                 'run' => $this->runSuites($options, $operands),
-                'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands),
+                'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands, isset($options['local'])),
                 'migrate' => \count($operands) === 2
                     ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml', $this->psalm($options))
                     : $this->usageError('migrate takes a .phpt directory and a suite directory.'),
@@ -92,7 +97,7 @@ final readonly class Cli
     /**
      * @param list<array{suite: Suite, display: ?list<string>}> $selection
      */
-    public function analyse(string $psalm, array $selection): Report
+    public function analyse(string $psalm, array $selection, ?string $jsonCommand = null): Report
     {
         $producer = new PolyfillProducer($psalm, $this->cwd);
         $verifier = new Verifier($this->cwd);
@@ -105,7 +110,7 @@ final readonly class Cli
             $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources)), 'display' => $item['display']];
         }
 
-        return new Report($verifier, $runs);
+        return new Report($verifier, $runs, $jsonCommand);
     }
 
     /**
@@ -210,7 +215,9 @@ final readonly class Cli
             return $this->usageError(\sprintf('Unknown format %s: use text or json.', $format));
         }
 
-        $report = $this->analyse($this->psalm($options), $this->select($paths));
+        $command = [$this->program, 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$paths];
+        $quoted = \array_map(static fn(string $word): string => \preg_match('~^[\w./=:@%+,-]+$~', $word) === 1 ? $word : \escapeshellarg($word), $command);
+        $report = $this->analyse($this->psalm($options), $this->select($paths), \implode(' ', $quoted));
         \fwrite($this->out, $format === 'json' ? $report->json() : $report->text());
 
         return $report->exitCode();

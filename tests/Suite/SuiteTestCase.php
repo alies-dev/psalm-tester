@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Tests\Suite;
 
+use AliesDev\PsalmTester\Suite\Bless;
 use AliesDev\PsalmTester\Suite\Cli;
 use PHPUnit\Framework\TestCase;
 
@@ -22,21 +23,26 @@ abstract class SuiteTestCase extends TestCase
     /** @var list<string> */
     private array $scratchDirs = [];
 
-    private string|false $ci = false;
+    /** @var array<string, string|false> */
+    private array $ci = [];
 
     #[\Override]
     protected function setUp(): void
     {
-        // Bless refuses to run in CI; the test that wants that sets CI itself.
-        $this->ci = \getenv('CI');
-        \putenv('CI=');
+        // Bless refuses to run in CI; the tests that want that set the variables themselves.
+        foreach (['CI', ...Bless::CI_PROVIDERS] as $variable) {
+            $this->ci[$variable] = \getenv($variable);
+            \putenv($variable);
+        }
     }
 
     #[\Override]
     protected function tearDown(): void
     {
         \putenv('TAMPER');
-        \putenv($this->ci === false ? 'CI' : 'CI=' . $this->ci);
+        foreach ($this->ci as $variable => $value) {
+            \putenv($value === false ? $variable : $variable . '=' . $value);
+        }
 
         foreach ($this->scratchDirs as $dir) {
             self::removeTree($dir);
@@ -47,10 +53,12 @@ abstract class SuiteTestCase extends TestCase
 
     /**
      * @param array<string, string> $files suite-relative path => contents, written over the copy
+     * @param string $name a directory inside the scratch directory to copy into, '' for none
      */
-    protected function exampleCopy(array $files = []): string
+    protected function exampleCopy(array $files = [], string $name = ''): string
     {
-        $dir = $this->scratchDir();
+        $dir = $this->scratchDir() . ($name === '' ? '' : '/' . $name);
+        @\mkdir($dir);
         $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::EXAMPLE, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::SELF_FIRST);
 
         /** @var \SplFileInfo $item */
@@ -86,7 +94,7 @@ abstract class SuiteTestCase extends TestCase
         $err = \fopen('php://memory', 'w+');
         self::assertIsResource($out);
         self::assertIsResource($err);
-        $exitCode = (new Cli(self::ROOT, $out, $err))->run($args);
+        $exitCode = (new Cli(self::ROOT, $out, $err, 'vendor/bin/psalm-tester'))->run($args);
         \rewind($out);
         \rewind($err);
 

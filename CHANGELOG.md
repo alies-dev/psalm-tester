@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   [1.0 suites](README.md#10-suites).
 - A polyfill Psalm plugin, loaded with `--plugin`, that reports the analysed files, the registered plugins and what
   each `assertType()` saw, on Psalm 6.10 and 7.
+- `run` sums up errors outside the suite's files in one line per issue type and place (Composer package or top-level
+  directory), at most ten; `--format=json` keeps every issue. Failures read `path:line: ...`.
+- `bless` refuses under a known CI provider; where only `CI` is set (agent harnesses set it), `bless --local` runs.
 - `migrate` resolves issues expected `on line %d` from a run of the original `.phpt` and converts
   `@psalm-check-type` tags into `assertType()` calls when the migrated suite gives them the same verdict.
 

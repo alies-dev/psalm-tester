@@ -322,13 +322,19 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
 
 - `run [PATH ...]`: a path is a suite directory, its `psalm.xml`, a fixture or a directory inside `fixtures/`. The
   whole suite is always analysed and decides the exit code; a fixture or directory only narrows which fixtures are
-  printed, and failures elsewhere are counted in one line. `--psalm=PATH` picks the Psalm binary (default:
-  `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every fixture. A path that selects no
-  fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
+  printed, and failures elsewhere are counted in one line. Failures read `path:line: ...`, relative to the working
+  directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
+  class in `vendor/`, say) fail the suite and are summed up in one line per issue type and place (a Composer package
+  `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. `--psalm=PATH`
+  picks the Psalm binary (default: `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every
+  fixture and every issue, with its message. A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
   edited, added or removed meanwhile leaves the suite unchecked.
 - `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the one issue on
-  that line no other marker takes, prints the diff, writes the files and reruns the suite. It writes nothing when
-  `CI` is set, when any fixture of the suite is unchecked, when a placeholder was never analysed or its type cannot
+  that line no other marker takes, prints the diff, writes the files and reruns the suite. It writes nothing under a
+  CI provider (`GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TF_BUILD`, `JENKINS_URL`, `TEAMCITY_VERSION`,
+  `TRAVIS`, `BITBUCKET_BUILD_NUMBER`, `APPVEYOR`, `CODEBUILD_BUILD_ID`, `DRONE` or `SEMAPHORE` set, even empty), when only `CI`
+  is set and `--local` is not given (agent harnesses set `CI`; `--local` says the run is local and reviewed), when
+  any fixture of the suite is unchecked, when a placeholder was never analysed or its type cannot
   be written in that scope, or when a `// error: ?` line has no candidate issue or several. A file that changed
   since Psalm read it is not written.
 - `migrate PHPT_DIR SUITE_DIR`: turns each `.phpt` file into a fixture: `--FILE--` becomes the code and each

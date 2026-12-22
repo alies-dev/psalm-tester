@@ -19,8 +19,12 @@ final readonly class Verifier
 {
     /**
      * @param string $root paths in messages are relative to it
+     * @param string $separator the native directory separator, written as `/` in messages
      */
-    public function __construct(private string $root) {}
+    public function __construct(
+        private string $root,
+        private string $separator = \DIRECTORY_SEPARATOR,
+    ) {}
 
     /**
      * @param array<string, string> $sources the bytes of the suite's files taken before the run
@@ -75,9 +79,9 @@ final readonly class Verifier
             } elseif ($suite->contains($issue->file)) {
                 $issuesByFile[$issue->file][] = $issue;
             } elseif ($issue->isError) {
-                $problems[] = ['verdict' => Verdict::Fail, 'message' => 'Unexpected error outside the suite\'s files: ' . $this->describe($issue)];
+                $problems[] = ['verdict' => Verdict::Fail, 'message' => 'Unexpected error outside the suite\'s files: ' . $this->describe($issue), 'issue' => $issue];
             } else {
-                $notes[] = 'Info outside the suite\'s files: ' . $this->describe($issue);
+                $notes[] = $issue;
             }
         }
 
@@ -114,7 +118,10 @@ final readonly class Verifier
 
     public function relative(string $path): string
     {
-        return \str_starts_with($path, $this->root . '/') ? \substr($path, \strlen($this->root) + 1) : $path;
+        $root = \str_replace($this->separator, '/', $this->root);
+        $path = \str_replace($this->separator, '/', $path);
+
+        return \str_starts_with($path, $root . '/') ? \substr($path, \strlen($root) + 1) : $path;
     }
 
     /**
@@ -213,9 +220,9 @@ final readonly class Verifier
             $unmatched[] = $issue;
 
             if ($issue->isError) {
-                $failures[] = 'unexpected ' . $this->describe($issue);
+                $failures[] = \sprintf('%s:%d: unexpected %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
             } else {
-                $notes[] = 'unexpected info (does not fail) ' . $this->describe($issue);
+                $notes[] = \sprintf('%s:%d: unexpected info (does not fail) %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
             }
         }
 
@@ -326,8 +333,8 @@ final readonly class Verifier
         return false;
     }
 
-    private function describe(ReportedIssue $issue): string
+    public function describe(ReportedIssue $issue): string
     {
-        return \sprintf('%s:%d %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
+        return \sprintf('%s:%d: %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
     }
 }
