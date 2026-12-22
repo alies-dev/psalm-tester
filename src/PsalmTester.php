@@ -533,27 +533,9 @@ final readonly class PsalmTester
 
         // Psalm's entry points are PHP scripts: run them with this PHP binary rather than relying
         // on their shebang and executable bit, which Windows does not have.
-        $prefix = self::isPhpScript($psalm) ? [\PHP_BINARY, $psalm] : [$psalm];
+        $prefix = ProcessRunner::isPhpScript($psalm) ? [\PHP_BINARY, $psalm] : [$psalm];
 
         return [...$prefix, '--output-format=json', ...$argv, ...\array_values(\array_map(static fn(array $entry): string => $entry['file'], $group['entries']))];
-    }
-
-    private static function isPhpScript(string $path): bool
-    {
-        if (\preg_match('/\.(php|phar)$/i', $path) === 1) {
-            return true;
-        }
-
-        $handle = @\fopen($path, 'rb');
-
-        if ($handle === false) {
-            return false;
-        }
-
-        $head = (string) \fread($handle, 128);
-        \fclose($handle);
-
-        return \str_starts_with($head, '<?php') || (\str_starts_with($head, '#!') && \str_contains(\explode("\n", $head)[0], 'php'));
     }
 
     private static function findPsalm(): string

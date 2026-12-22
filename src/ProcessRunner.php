@@ -124,6 +124,28 @@ final class ProcessRunner
     }
 
     /**
+     * Psalm's entry points are PHP scripts: callers run them with PHP_BINARY rather than relying on
+     * a shebang and an executable bit, which Windows does not have.
+     */
+    public static function isPhpScript(string $path): bool
+    {
+        if (\preg_match('/\.(php|phar)$/i', $path) === 1) {
+            return true;
+        }
+
+        $handle = @\fopen($path, 'rb');
+
+        if ($handle === false) {
+            return false;
+        }
+
+        $head = (string) \fread($handle, 128);
+        \fclose($handle);
+
+        return \str_starts_with($head, '<?php') || (\str_starts_with($head, '#!') && \str_contains(\explode("\n", $head)[0], 'php'));
+    }
+
+    /**
      * @return positive-int
      */
     public static function cpuCount(): int
