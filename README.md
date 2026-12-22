@@ -348,13 +348,20 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   since Psalm read it is not written.
 - `migrate PHPT_DIR SUITE_DIR`: turns each `.phpt` file into a fixture: `--FILE--` becomes the code and each
   `IssueType on line N: message` a marker on line N (for `--EXPECTF--`, with the longest literal part of the
-  message). `--config` names the `psalm.xml` the tests ran with (default: the one bundled with 0.4). Each distinct
-  `--ARGS--` gets its own suite, `SUITE_DIR-<config name>`, numbered from `-2` when the name is taken. The suite's
-  `psalm.xml` is that config with paths rebased to the suite (also from a config with
-  `resolveFromConfigFile="false"`), `projectFiles` set to `fixtures/` and `findUnusedCode` off unless the config sets
-  it. Fixtures with `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on a line no
-  marker can address (inside a string, a comment or inline HTML) or output that is not an issue line are listed and
-  left out.
+  message; several on one line make a list). `--config` names the `psalm.xml` the tests ran with (default: the one
+  bundled with 0.4). Each config named in `--ARGS--` gets its own suite, `SUITE_DIR-<config name>`, numbered from `-2`
+  when the name is taken; `--taint-analysis` makes it a taint suite, `...-taint`, whose `psalm.xml` sets
+  `runTaintAnalysis="true"` (the other suites keep what the config says, as 0.4 did: Psalm 7 runs taint analysis
+  unless the config turns it off, Psalm 6 only when it turns it on). The suite's `psalm.xml` is that config with paths
+  rebased to the suite (also from a config with `resolveFromConfigFile="false"`), `projectFiles` set to `fixtures/`,
+  `findUnusedCode` off unless the config sets it, and two settings that keep 0.4's file arguments' view:
+  `hideExternalErrors="true"`, so an issue Psalm reports in `vendor/` about a project class found there is not
+  reported (once Psalm reports such an issue at the class itself it comes back in the fixture), and
+  `<ClassMustBeFinal errorLevel="suppress"/>` under `issueHandlers`, an issue project mode reports for fixture classes
+  and file arguments never did. migrate says so; remove either to test it. A `psalm.xml` already in the suite
+  directory is never changed. Fixtures with `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on
+  a line no marker can address (inside a string, a comment or inline HTML) or output that is not an issue line are
+  listed and left out.
 
   Two conversions take evidence from Psalm (`--psalm=PATH` picks the binary). Fixtures with `--EXPECTF--` or a
   `@psalm-check-type` docblock first run the way 0.4 ran them; one that does not pass there, or whose run reports another

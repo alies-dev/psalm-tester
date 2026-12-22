@@ -28,7 +28,7 @@ use PHPUnit\Framework\Constraint\StringMatchesFormatDescription;
  * @internal
  * @psalm-import-type Check from CheckTypeConversion
  * @psalm-type Expected = array{type: string, line: ?int, message: string, text: ?string}
- * @psalm-type Parsed = array{phpt: string, key: string, config: string, code: string, firstLine: int, expected: list<Expected>, run: bool}
+ * @psalm-type Parsed = array{phpt: string, key: string, config: string, taint: bool, code: string, firstLine: int, expected: list<Expected>, run: bool}
  * @psalm-type Fixture = array{code: string, converted: ?string, checks: list<Check>}
  */
 final readonly class Migrate
@@ -86,7 +86,7 @@ final readonly class Migrate
                 continue;
             }
 
-            $groups[$fixture['key']] ??= ['config' => $fixture['config'], 'fixtures' => []];
+            $groups[$fixture['key']] ??= ['config' => $fixture['config'], 'taint' => $fixture['taint'], 'fixtures' => []];
             $groups[$fixture['key']]['fixtures'][$relative] = $finished;
         }
 
@@ -94,10 +94,11 @@ final readonly class Migrate
         $suites = [];
         $migrated = 0;
         $convertedCount = 0;
+        $generated = false;
         $failures = [];
 
         foreach ($groups as $key => $group) {
-            $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $used);
+            $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $group['taint'], $used);
 
             if ($dir === null) {
                 $skipped[\sprintf('%s/psalm.xml exists and is unreadable or not the config these fixtures ran with', $suiteDir)] = \array_keys($group['fixtures']);
@@ -126,7 +127,7 @@ final readonly class Migrate
                 continue;
             }
 
-            $config = $this->suiteConfig($group['config'], $dir);
+            $config = $this->suiteConfig($group['config'], $dir, $group['taint']);
             $newConfig = !\file_exists($dir . '/psalm.xml');
 
             if ($newConfig && @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config)) {
@@ -152,11 +153,17 @@ final readonly class Migrate
 
             $migrated += \count($written) - $deleted;
             $suites[] = $dir;
+            $generated = $generated || $newConfig;
         }
 
         \ksort($skipped);
+        \sort($suites);
         $report = \sprintf("Migrated %d fixtures into %d suites: %s\n", $migrated, \count($suites), \implode(', ', $suites));
         $report .= \sprintf("Converted @psalm-check-type into assertType() in %d of them.\n", $convertedCount);
+
+        if ($generated) {
+            $report .= "The psalm.xml files written suppress ClassMustBeFinal and set hideExternalErrors=\"true\", as 0.4's file arguments did; remove them to test either.\n";
+        }
 
         foreach ($skipped as $reason => $files) {
             $report .= \sprintf("Not migrated, %s (%d):\n  %s\n", $reason, \count($files), \implode("\n  ", $files));
@@ -174,15 +181,16 @@ final readonly class Migrate
      *
      * @param array<string, true> $used
      */
-    private function suiteDirectory(string $suiteDir, string $key, string $config, array $used): ?string
+    private function suiteDirectory(string $suiteDir, string $key, string $config, bool $taint, array $used): ?string
     {
-        $base = $key === '' ? $suiteDir : $suiteDir . '-' . \strtolower(\trim((string) \preg_replace('/[^A-Za-z0-9]+/', '-', \basename($config, '.xml')), '-'));
+        $named = $key === '' || $key === '--taint-analysis' ? $suiteDir : $suiteDir . '-' . \strtolower(\trim((string) \preg_replace('/[^A-Za-z0-9]+/', '-', \basename($config, '.xml')), '-'));
+        $base = $taint ? $named . '-taint' : $named;
 
         for ($n = 1; ; ++$n) {
             $dir = $n === 1 ? $base : $base . '-' . $n;
             $existing = \file_exists($dir . '/psalm.xml') ? @\file_get_contents($dir . '/psalm.xml') : null;
 
-            if (!isset($used[$dir]) && ($existing === null || $existing === $this->suiteConfig($config, $dir))) {
+            if (!isset($used[$dir]) && ($existing === null || $existing === $this->suiteConfig($config, $dir, $taint))) {
                 return $dir;
             }
 
@@ -258,9 +266,9 @@ final readonly class Migrate
             }
         }
 
-        [$key, $config] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
+        [$key, $config, $taint] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
 
-        return ['phpt' => $phpt, 'key' => $key, 'config' => $config, 'code' => $code, 'firstLine' => $firstLine, 'expected' => $expected, 'run' => $run];
+        return ['phpt' => $phpt, 'key' => $key, 'config' => $config, 'taint' => $taint, 'code' => $code, 'firstLine' => $firstLine, 'expected' => $expected, 'run' => $run];
     }
 
     /**
@@ -577,7 +585,7 @@ final readonly class Migrate
     }
 
     /**
-     * @return array{string, string} the group key (the --ARGS-- words) and the config they name
+     * @return array{string, string, bool} the group key (the config named and taint), the config and whether taint analysis is on
      */
     private function config(string $arguments, string $defaultConfig): array
     {
@@ -588,6 +596,8 @@ final readonly class Migrate
         }
 
         $config = $defaultConfig;
+        $taint = false;
+        $words = [];
 
         for ($i = 0, $count = \count($tokens); $i < $count; ++$i) {
             $token = $tokens[$i];
@@ -596,10 +606,19 @@ final readonly class Migrate
                 continue;
             }
 
+            // a property of the suite: runTaintAnalysis="true" in its psalm.xml
+            if ($token === '--taint-analysis') {
+                $taint = true;
+                $words[] = $token;
+
+                continue;
+            }
+
             if (\preg_match('/^(?:--config=|-c)(.+)$/', $token, $match) === 1 || (\in_array($token, ['--config', '-c'], true) && isset($tokens[$i + 1]))) {
                 $path = $match[1] ?? $tokens[++$i];
                 $real = \realpath($this->absolute($path));
                 $config = $real !== false ? $real : throw new \DomainException(\sprintf('--ARGS-- names a config that does not exist (%s)', $path));
+                $words[] = '--config=' . $config;
 
                 continue;
             }
@@ -607,7 +626,8 @@ final readonly class Migrate
             throw new \DomainException(\sprintf('--ARGS-- %s has no suite equivalent', $token));
         }
 
-        return [\implode("\0", $tokens), $config];
+        // one group per config and taint, whatever else the arguments hold that the runner implies
+        return [\implode("\0", $words), $config, $taint];
     }
 
     /**
@@ -733,7 +753,7 @@ final readonly class Migrate
         return $parts[0] ?? '';
     }
 
-    private function suiteConfig(string $config, string $suiteDir): string
+    private function suiteConfig(string $config, string $suiteDir, bool $taint): string
     {
         $dom = new \DOMDocument();
         $dom->preserveWhiteSpace = true;
@@ -750,6 +770,15 @@ final readonly class Migrate
         if (!$root->hasAttribute('findUnusedCode')) {
             $root->setAttribute('findUnusedCode', 'false');
         }
+
+        // 0.4 passed `--taint-analysis`; the suite's config says it. Without it the config decides, as in 0.4.
+        if ($taint) {
+            $root->setAttribute('runTaintAnalysis', 'true');
+        }
+
+        // File arguments never reported issues in files outside them, such as a project class Psalm finds
+        // in vendor/; and they never reported ClassMustBeFinal, which project mode does for fixture classes.
+        $root->setAttribute('hideExternalErrors', 'true');
 
         foreach (['autoloader', 'errorBaseline', 'cacheDirectory'] as $attribute) {
             if ($root->hasAttribute($attribute)) {
@@ -781,6 +810,31 @@ final readonly class Migrate
 
         $projectFiles->append("\n    ");
         $root->append('    ', $projectFiles, "\n");
+        $handlers = null;
+
+        foreach ($root->childNodes as $child) {
+            if ($child instanceof \DOMElement && $child->localName === 'issueHandlers') {
+                $handlers = $child;
+            }
+        }
+
+        if ($handlers === null) {
+            $handlers = $element('issueHandlers');
+            $handlers->append("\n    ");
+            $root->append('    ', $handlers, "\n");
+        }
+
+        $handled = false;
+
+        foreach ($handlers->childNodes as $child) {
+            $handled = $handled || ($child instanceof \DOMElement && $child->localName === 'ClassMustBeFinal');
+        }
+
+        if (!$handled) {
+            $handler = $element('ClassMustBeFinal');
+            $handler->setAttribute('errorLevel', 'suppress');
+            $handlers->append('    ', $handler, "\n    ");
+        }
 
         return (string) $dom->saveXML();
     }

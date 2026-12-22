@@ -13,3 +13,12 @@ function example_forbidden(): int
 {
     return 0;
 }
+
+/**
+ * @psalm-pure
+ * @psalm-taint-source input
+ */
+function example_input(): string
+{
+    return '';
+}

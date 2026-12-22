@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
   and `migrate` write them where a line has several expectations.
 - `// psalm-tester: requires vendor/package [constraint]` and `requires class Name` directives: a fixture whose
   requirement does not hold is skipped, not analysed, and does not fail.
+- `migrate` turns `--taint-analysis` into a taint suite (`runTaintAnalysis="true"`), and the configs it writes set
+  `hideExternalErrors="true"` and suppress `ClassMustBeFinal`, as 0.4's file arguments did.
 
 ### Changed
 

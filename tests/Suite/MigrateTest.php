@@ -15,9 +15,9 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', 'tests/Fixtures/Migrate', $suite]);
 
         self::assertSame(0, $exitCode, $out);
-        self::assertStringContainsString(\sprintf('Migrated 4 fixtures into 2 suites: %s, %s-other', $suite, $suite), $out);
+        self::assertStringContainsString(\sprintf('Migrated 5 fixtures into 3 suites: %s, %s-other, %s-taint', $suite, $suite, $suite), $out);
         self::assertStringContainsString('Converted @psalm-check-type into assertType() in 2 of them.', $out);
-        self::assertStringContainsString("Not migrated, --ARGS-- --taint-analysis has no suite equivalent (1):\n  Nested/Taint.phpt", $out);
+        self::assertFileExists($suite . '-taint/fixtures/Nested/Taint.php');
         self::assertStringContainsString("Not migrated, --SKIPIF-- has no suite equivalent (1):\n  Nested/Skipped.phpt", $out);
         self::assertStringContainsString("Not migrated, an expected issue on a line no marker can address (inside a string, a comment or inline HTML) (1):\n  Echo.phpt", $out);
         self::assertStringContainsString("Not migrated, --ARGS-- does not parse: Unterminated ' quote in arguments: --config='unterminated (1):\n  BadArgs.phpt", $out);
@@ -51,7 +51,7 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString('Forbidden.php:7: assertType(): expected 43, actual 42.', $out);
     }
 
-    public function testEveryDistinctArgsStringGetsItsOwnSuite(): void
+    public function testEveryDistinctConfigGetsItsOwnSuiteWhateverTheImpliedArguments(): void
     {
         $dir = $this->scratchDir();
         $config = (string) \file_get_contents(self::EXAMPLE . '/psalm.xml');
@@ -68,12 +68,12 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['migrate', $dir . '/phpt', $dir . '/out/default']);
 
         self::assertSame(0, $exitCode, $out);
-        self::assertStringContainsString(\sprintf('Migrated 3 fixtures into 3 suites: %1$s-psalm, %1$s-psalm-2, %1$s-psalm-3', $dir . '/out/default'), $out);
+        self::assertStringContainsString(\sprintf('Migrated 3 fixtures into 2 suites: %1$s-psalm, %1$s-psalm-2', $dir . '/out/default'), $out);
+        // --no-progress is one of the arguments the runner passes itself: C runs with A's config
         self::assertFileExists($dir . '/out/default-psalm/fixtures/A.php');
+        self::assertFileExists($dir . '/out/default-psalm/fixtures/C.php');
         self::assertFileExists($dir . '/out/default-psalm-2/fixtures/B.php');
-        self::assertFileExists($dir . '/out/default-psalm-3/fixtures/C.php');
         self::assertStringContainsString('errorLevel="8"', (string) \file_get_contents($dir . '/out/default-psalm-2/psalm.xml'));
-        self::assertStringContainsString('errorLevel="1"', (string) \file_get_contents($dir . '/out/default-psalm-3/psalm.xml'));
     }
 
     /**
@@ -245,6 +245,37 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString("Not migrated, converted @psalm-check-type could not be verified: the suite run left it unchecked: psalm.xml lists no <pluginClass>, so no plugin is under test. (1):\n  A.phpt", $out);
         self::assertFileDoesNotExist($dir . '/suite/fixtures/A.php');
+    }
+
+    public function testTaintAnalysisBecomesATaintSuite(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Echo.phpt', "--ARGS--\n--taint-analysis\n--FILE--\n<?php\necho example_input();\n--EXPECTF--\nTaintedHtml on line %d: Detected tainted HTML\nTaintedTextWithQuotes on line %d: Detected tainted text with possible quotes\n");
+        \file_put_contents($dir . '/phpt/Plain.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Migrated 2 fixtures into 2 suites: {$dir}/suite, {$dir}/suite-taint\n", $out);
+        self::assertStringContainsString("The psalm.xml files written suppress ClassMustBeFinal and set hideExternalErrors=\"true\"", $out);
+        self::assertSame("<?php\necho example_input(); // error: TaintedHtml \"Detected tainted HTML\", TaintedTextWithQuotes \"Detected tainted text with possible quotes\"\n", \file_get_contents($dir . '/suite-taint/fixtures/Echo.php'));
+
+        $taint = (string) \file_get_contents($dir . '/suite-taint/psalm.xml');
+        $plain = (string) \file_get_contents($dir . '/suite/psalm.xml');
+
+        self::assertStringContainsString('runTaintAnalysis="true"', $taint);
+        // Without --taint-analysis 0.4 ran what the config says (Psalm 7 runs it by default): so does the suite.
+        self::assertStringNotContainsString('runTaintAnalysis', $plain);
+
+        foreach ([$taint, $plain] as $config) {
+            self::assertStringContainsString('hideExternalErrors="true"', $config);
+            self::assertStringContainsString("<issueHandlers>\n        <ClassMustBeFinal errorLevel=\"suppress\"/>\n    </issueHandlers>", $config);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite-taint', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
     }
 
     public function testAConfigWithoutANamespaceGivesARunnableSuite(): void
