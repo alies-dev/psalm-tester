@@ -15,12 +15,13 @@ final readonly class Cli
     private const USAGE = <<<'TXT'
         Usage:
           psalm-tester run [--psalm=PATH] [--format=text|json] [PATH ...]
-          psalm-tester bless [--psalm=PATH] FIXTURE ...
+          psalm-tester bless [--psalm=PATH] [--local] FIXTURE ...
           psalm-tester migrate [--config=PSALM_XML] PHPT_DIR SUITE_DIR
 
         run      Analyses each suite (default: tests/psalm/*/psalm.xml) once. A fixture or a directory
                  inside fixtures/ narrows the display, never the analysis or the exit code.
         bless    Fills assertType('?', ...) and `// error: ?` placeholders from a complete run, then reruns.
+                 Refuses in CI; where only CI is set (an agent harness), --local says the run is local.
         migrate  Converts 0.4 .phpt fixtures into suite fixtures. --config: the psalm.xml the tests ran
                  with when --ARGS-- names none (default: the one bundled with psalm-tester 0.4).
 
@@ -54,6 +55,8 @@ final readonly class Cli
         foreach ($args as $arg) {
             if (\preg_match('/^--(psalm|format|config)=(.+)$/', $arg, $match) === 1) {
                 $options[$match[1]] = $match[2];
+            } elseif ($arg === '--local') {
+                $options['local'] = '';
             } elseif ($arg === '--help' || $arg === '-h') {
                 $operands = ['help'];
 
@@ -66,7 +69,7 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
-        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm'], 'migrate' => ['config']][$command] ?? [];
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm', 'local'], 'migrate' => ['config']][$command] ?? [];
 
         foreach (\array_keys($options) as $option) {
             if (!\in_array($option, $allowed, true)) {
@@ -77,7 +80,7 @@ final readonly class Cli
         try {
             return match ($command) {
                 'run' => $this->runSuites($options, $operands),
-                'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands),
+                'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands, isset($options['local'])),
                 'migrate' => \count($operands) === 2
                     ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml')
                     : $this->usageError('migrate takes a .phpt directory and a suite directory.'),

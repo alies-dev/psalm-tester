@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows
   each `assertType()` saw, on Psalm 6.10 and 7.
 - `run` sums up errors outside the suite's files in one line per issue type and place (Composer package or top-level
   directory), at most ten; `--format=json` keeps every issue. Failures read `path:line: ...`.
+- `bless` refuses under a known CI provider; where only `CI` is set (agent harnesses set it), `bless --local` runs.
 
 ### Changed
 

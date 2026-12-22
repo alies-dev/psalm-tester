@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Tests\Suite;
 
+use AliesDev\PsalmTester\Suite\Bless;
 use AliesDev\PsalmTester\Suite\Cli;
 use PHPUnit\Framework\TestCase;
 
@@ -22,21 +23,26 @@ abstract class SuiteTestCase extends TestCase
     /** @var list<string> */
     private array $scratchDirs = [];
 
-    private string|false $ci = false;
+    /** @var array<string, string|false> */
+    private array $ci = [];
 
     #[\Override]
     protected function setUp(): void
     {
-        // Bless refuses to run in CI; the test that wants that sets CI itself.
-        $this->ci = \getenv('CI');
-        \putenv('CI=');
+        // Bless refuses to run in CI; the tests that want that set the variables themselves.
+        foreach (['CI', ...Bless::CI_PROVIDERS] as $variable) {
+            $this->ci[$variable] = \getenv($variable);
+            \putenv($variable . '=');
+        }
     }
 
     #[\Override]
     protected function tearDown(): void
     {
         \putenv('TAMPER');
-        \putenv($this->ci === false ? 'CI' : 'CI=' . $this->ci);
+        foreach ($this->ci as $variable => $value) {
+            \putenv($value === false ? $variable : $variable . '=' . $value);
+        }
 
         foreach ($this->scratchDirs as $dir) {
             self::removeTree($dir);

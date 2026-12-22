@@ -14,6 +14,15 @@ namespace AliesDev\PsalmTester\Suite;
 final readonly class Bless
 {
     /**
+     * Variables CI providers set themselves (as ci-info and std-env detect them): bless refuses
+     * under any of them. A bare `CI` is set by CI providers and agent harnesses alike.
+     */
+    public const CI_PROVIDERS = [
+        'GITHUB_ACTIONS', 'GITLAB_CI', 'BUILDKITE', 'CIRCLECI', 'TF_BUILD', 'JENKINS_URL', 'TEAMCITY_VERSION', 'TRAVIS',
+        'BITBUCKET_BUILD_NUMBER', 'APPVEYOR', 'CODEBUILD_BUILD_ID', 'DRONE', 'SEMAPHORE',
+    ];
+
+    /**
      * @param resource $out
      * @param resource $err
      */
@@ -25,12 +34,19 @@ final readonly class Bless
 
     /**
      * @param list<string> $paths
+     * @param bool $local the user says the run is local, where CI is set by an agent harness or a shell
      * @throws \InvalidArgumentException
      */
-    public function bless(string $psalm, array $paths): int
+    public function bless(string $psalm, array $paths, bool $local = false): int
     {
-        if ((string) \getenv('CI') !== '') {
-            return $this->refuse('bless never runs in CI (CI is set): expectations come from a local, reviewed run.');
+        foreach (self::CI_PROVIDERS as $variable) {
+            if ((string) \getenv($variable) !== '') {
+                return $this->refuse(\sprintf('bless never runs in CI (%s is set): expectations come from a local, reviewed run.', $variable));
+            }
+        }
+
+        if (!$local && (string) \getenv('CI') !== '') {
+            return $this->refuse('bless does not run where CI is set (CI services and agent harnesses set it): expectations come from a local, reviewed run. Pass --local if this run is one.');
         }
 
         if ($paths === []) {
