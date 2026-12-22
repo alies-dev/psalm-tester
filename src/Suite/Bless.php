@@ -40,12 +40,12 @@ final readonly class Bless
     public function bless(string $psalm, array $paths, bool $local = false): int
     {
         foreach (self::CI_PROVIDERS as $variable) {
-            if ((string) \getenv($variable) !== '') {
+            if (\getenv($variable) !== false) {
                 return $this->refuse(\sprintf('bless never runs in CI (%s is set): expectations come from a local, reviewed run.', $variable));
             }
         }
 
-        if (!$local && (string) \getenv('CI') !== '') {
+        if (!$local && \getenv('CI') !== false) {
             return $this->refuse('bless does not run where CI is set (CI services and agent harnesses set it): expectations come from a local, reviewed run. Pass --local if this run is one.');
         }
 

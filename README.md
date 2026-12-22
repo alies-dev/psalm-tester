@@ -332,7 +332,7 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
 - `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the one issue on
   that line no other marker takes, prints the diff, writes the files and reruns the suite. It writes nothing under a
   CI provider (`GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TF_BUILD`, `JENKINS_URL`, `TEAMCITY_VERSION`,
-  `TRAVIS`, `BITBUCKET_BUILD_NUMBER`, `APPVEYOR`, `CODEBUILD_BUILD_ID`, `DRONE` or `SEMAPHORE` set), when only `CI`
+  `TRAVIS`, `BITBUCKET_BUILD_NUMBER`, `APPVEYOR`, `CODEBUILD_BUILD_ID`, `DRONE` or `SEMAPHORE` set, even empty), when only `CI`
   is set and `--local` is not given (agent harnesses set `CI`; `--local` says the run is local and reviewed), when
   any fixture of the suite is unchecked, when a placeholder was never analysed or its type cannot
   be written in that scope, or when a `// error: ?` line has no candidate issue or several. A file that changed

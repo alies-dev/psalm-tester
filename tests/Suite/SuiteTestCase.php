@@ -32,7 +32,7 @@ abstract class SuiteTestCase extends TestCase
         // Bless refuses to run in CI; the tests that want that set the variables themselves.
         foreach (['CI', ...Bless::CI_PROVIDERS] as $variable) {
             $this->ci[$variable] = \getenv($variable);
-            \putenv($variable . '=');
+            \putenv($variable);
         }
     }
 

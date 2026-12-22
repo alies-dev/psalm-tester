@@ -20,10 +20,12 @@ final readonly class Report
     /**
      * @param list<array{result: SuiteResult, display: ?list<string>}> $runs display: real paths of
      *     fixtures or directories to print, null for all
+     * @param ?string $jsonCommand the command that prints this report as JSON, when there is one
      */
     public function __construct(
         private Verifier $verifier,
         private array $runs,
+        private ?string $jsonCommand = null,
     ) {}
 
     /**
@@ -100,7 +102,9 @@ final readonly class Report
             $out .= $this->outside($result->notes, '  note       ', 'info');
 
             if (\count($outside) + \count($result->notes) > 1) {
-                $out .= "             Every issue with its message: psalm-tester run --format=json\n";
+                $out .= $this->jsonCommand === null
+                    ? "             Every issue with its message: run psalm-tester run with the same suites and --format=json\n"
+                    : '             Every issue with its message: ' . $this->jsonCommand . "\n";
             }
 
             if ($hidden['fail'] + $hidden['unchecked'] > 0) {
@@ -172,7 +176,7 @@ final readonly class Report
             $type = $group[0]->type;
             $place = self::place($this->verifier->relative($group[0]->file));
             $out .= \count($group) === 1
-                ? \sprintf("%s%s outside the suite's files: %s\n", $prefix, \ucfirst($kind), $this->verifier->describe($group[0]))
+                ? \sprintf("%s%s outside the suite's files: %s\n", $prefix, \ucfirst($kind), (string) \preg_replace('/\s*\R\s*/', ' ', $this->verifier->describe($group[0])))
                 : \sprintf("%s%d %ss %s outside the suite's files, in %s (first: %s:%d)\n", $prefix, \count($group), $kind, $type, $place, $this->verifier->relative($group[0]->file), $group[0]->line);
         }
 
@@ -181,11 +185,12 @@ final readonly class Report
 
     /**
      * The Composer package (vendor/<vendor>/<package>) or top-level directory of a path relative to
-     * the working directory; for a path outside it, its directory.
+     * the working directory (with `/` separators, as Verifier::relative() gives it); for a path
+     * outside it, its directory.
      */
-    private static function place(string $path): string
+    public static function place(string $path): string
     {
-        if (\str_starts_with($path, '/')) {
+        if (\str_starts_with($path, '/') || \preg_match('~^[A-Za-z]:/~', $path) === 1) {
             return \dirname($path);
         }
 

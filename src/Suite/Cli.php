@@ -95,7 +95,7 @@ final readonly class Cli
     /**
      * @param list<array{suite: Suite, display: ?list<string>}> $selection
      */
-    public function analyse(string $psalm, array $selection): Report
+    public function analyse(string $psalm, array $selection, ?string $jsonCommand = null): Report
     {
         $producer = new PolyfillProducer($psalm, $this->cwd);
         $verifier = new Verifier($this->cwd);
@@ -108,7 +108,7 @@ final readonly class Cli
             $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources)), 'display' => $item['display']];
         }
 
-        return new Report($verifier, $runs);
+        return new Report($verifier, $runs, $jsonCommand);
     }
 
     /**
@@ -213,7 +213,9 @@ final readonly class Cli
             return $this->usageError(\sprintf('Unknown format %s: use text or json.', $format));
         }
 
-        $report = $this->analyse($this->psalm($options), $this->select($paths));
+        $command = ['vendor/bin/psalm-tester', 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$paths];
+        $quoted = \array_map(static fn(string $word): string => \preg_match('~^[\w./=:@%+,-]+$~', $word) === 1 ? $word : \escapeshellarg($word), $command);
+        $report = $this->analyse($this->psalm($options), $this->select($paths), \implode(' ', $quoted));
         \fwrite($this->out, $format === 'json' ? $report->json() : $report->text());
 
         return $report->exitCode();

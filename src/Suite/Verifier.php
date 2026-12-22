@@ -19,8 +19,12 @@ final readonly class Verifier
 {
     /**
      * @param string $root paths in messages are relative to it
+     * @param string $separator the native directory separator, written as `/` in messages
      */
-    public function __construct(private string $root) {}
+    public function __construct(
+        private string $root,
+        private string $separator = \DIRECTORY_SEPARATOR,
+    ) {}
 
     /**
      * @param array<string, string> $sources the bytes of the suite's files taken before the run
@@ -114,7 +118,10 @@ final readonly class Verifier
 
     public function relative(string $path): string
     {
-        return \str_starts_with($path, $this->root . '/') ? \substr($path, \strlen($this->root) + 1) : $path;
+        $root = \str_replace($this->separator, '/', $this->root);
+        $path = \str_replace($this->separator, '/', $path);
+
+        return \str_starts_with($path, $root . '/') ? \substr($path, \strlen($root) + 1) : $path;
     }
 
     /**

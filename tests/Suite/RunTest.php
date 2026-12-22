@@ -344,7 +344,7 @@ final class RunTest extends SuiteTestCase
         self::assertSame(11, \substr_count($out, "outside the suite's files"), $out);
         self::assertStringContainsString(\sprintf("  FAIL       suite: 3 errors ExampleForbiddenCall outside the suite's files, in %s/lib/d00 (first: %s/lib/d00/F0.php:3)\n", $suite, $suite), $out);
         self::assertStringContainsString("  FAIL       suite: 6 more errors outside the suite's files in 2 more (issue type, place) groups.\n", $out);
-        self::assertStringContainsString("Every issue with its message: psalm-tester run --format=json\n", $out);
+        self::assertStringContainsString(\sprintf("Every issue with its message: vendor/bin/psalm-tester run --format=json %s/fixtures/Wrong.php\n", $suite), $out);
         self::assertLessThan(20, \substr_count($out, "\n"), $out);
 
         [$exitCode, $json] = self::cli(['run', '--format=json', $suite . '/fixtures/Wrong.php']);
