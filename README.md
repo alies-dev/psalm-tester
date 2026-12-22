@@ -296,10 +296,18 @@ acme_count('x');
   read in the scope of the call: namespace, `use` imports, `self`, `parent` and template types (`@psalm-type`
   aliases are not resolved). It never changes the inferred type, and Psalm knows the function only through the
   polyfill. Call it by name, imported with `use function` (an alias works) or fully qualified, with its arguments
-  by position or by name; a string or first-class callable checks nothing and fails the fixture. An `assertType()`
+  by position or by name. A call through a string or a first-class callable checks nothing, so its fixture fails or
+  stays unchecked; any string that names `Psalm\Testing\assertType` fails its fixture, since Psalm may not analyse a
+  call made through it. An `assertType()`
   that Psalm never analyses, in unreachable code for example, leaves its fixture unchecked. One call analysed with
   different types fails, for example a trait used by two classes or a base class constructor analysed for each
-  child class; in a loop only Psalm's final pass counts.
+  child class. In a loop Psalm's discarded passes do not count, but a loop Psalm reports twice counts twice
+  (a `do while` loop on Psalm 6.10 and 7.0), so its type has to be the same in both.
+- Known limit of the polyfill, gone with a native `psalm --verify`: an `assertType()` inside a loop or another pass
+  Psalm records passes through Psalm's issue buffer as a `PsalmTesterWitness` info until its file is done, so a
+  plugin under test that reads that buffer in `AfterFileAnalysis` can see it. A suite whose `psalm.xml` has a handler
+  for `PsalmTesterWitness` is unchecked, and with `reportInfo="false"` such an `assertType()` leaves no witness and
+  its fixture is unchecked.
 - A fixture without markers or assertions is a valid "no issues" test. A suite still needs one fixture with a marker
   or an `assertType()`, its positive control: without it, a rule that stopped running would pass.
 
