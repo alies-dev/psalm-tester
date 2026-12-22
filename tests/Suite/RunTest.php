@@ -156,6 +156,20 @@ final class RunTest extends SuiteTestCase
             'DoWhile.php:11: assertType() was analysed 2 times with different results: actual null, actual int|null.',
         ];
 
+        $extra = self::config('<directory name="fixtures"/><directory name="support"/><file name="Extra.php"/>');
+
+        yield 'a do while assertType outside the suite\'s files with reportInfo="false"' => [
+            ['psalm.xml' => \str_replace('<psalm', '<psalm reportInfo="false"', $extra), 'Extra.php' => \sprintf(self::DO_WHILE, 'null')],
+            255,
+            'Extra.php:11 was analysed in a pass Psalm records (a loop), but no witness from that pass came back; psalm.xml sets reportInfo="false"',
+        ];
+
+        yield 'a do while assertType outside the suite\'s files with infos reported' => [
+            ['psalm.xml' => $extra, 'Extra.php' => \sprintf(self::DO_WHILE, 'null')],
+            2,
+            'assertType() was analysed in ',
+        ];
+
         yield 'a misspelt plugin issue type' => [
             ['fixtures/Typo.php' => "<?php\n\n\$_ = example_forbidden(); // error: ExampleForbidenCall\n"],
             2,

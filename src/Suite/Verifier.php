@@ -91,6 +91,20 @@ final readonly class Verifier
             $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes, $suite->reportsInfo);
         }
 
+        // A recorded witness lost at a call no fixture site accounts for (a project file outside the suite's
+        // files, a call form the index does not read) would otherwise go unnoticed.
+        foreach ($failed ? [] : $evidence->unconfirmed as $file => $offsets) {
+            $sites = isset($files[$file]) ? \array_column($files[$file]->index->sites, 'offset', 'offset') : [];
+
+            foreach (\array_keys(\array_diff_key($offsets, $sites)) as $offset) {
+                $problems[] = ['verdict' => Verdict::Unchecked, 'message' => \sprintf(
+                    'assertType() in %s was analysed in a pass Psalm records (a loop), but no witness from that pass came back%s.',
+                    $this->relative($file) . (isset($evidence->witnesses[$file][$offset]) ? ':' . $evidence->witnesses[$file][$offset][0]['line'] : ' at offset ' . $offset),
+                    $suite->reportsInfo ? '' : '; psalm.xml sets reportInfo="false", which drops it: remove it',
+                )];
+            }
+        }
+
         if (!$positiveControl) {
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'No positive control: no fixture has an `// error:` marker or an assertType() call, so a rule that stopped running would still pass.'];
         }
