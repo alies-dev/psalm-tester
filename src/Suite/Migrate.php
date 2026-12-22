@@ -598,10 +598,12 @@ final readonly class Migrate
             }
         }
 
-        $projectFiles = $dom->createElementNS($root->namespaceURI ?? '', 'projectFiles');
+        // In the config's namespace; a config without one gets elements without one (no xmlns="").
+        $element = static fn(string $name): \DOMElement => $root->namespaceURI === null ? $dom->createElement($name) : $dom->createElementNS($root->namespaceURI, $name);
+        $projectFiles = $element('projectFiles');
 
         foreach (\is_dir($suiteDir . '/support') ? ['fixtures', 'support'] : ['fixtures'] as $name) {
-            $directory = $dom->createElementNS($root->namespaceURI ?? '', 'directory');
+            $directory = $element('directory');
             $directory->setAttribute('name', $name);
             $projectFiles->append("\n        ", $directory);
         }

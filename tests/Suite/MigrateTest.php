@@ -110,6 +110,30 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
     }
 
+    public function testAConfigWithoutANamespaceGivesARunnableSuite(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/plain.xml', \sprintf(<<<'XML'
+            <?xml version="1.0"?>
+            <psalm errorLevel="1">
+                <projectFiles><directory name="phpt"/></projectFiles>
+                <plugins><pluginClass class="AliesDev\PsalmTester\Tests\Fixtures\ExamplePlugin\Plugin"/></plugins>
+                <stubs><file name="%s/support/functions.php"/></stubs>
+            </psalm>
+            XML, self::EXAMPLE));
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/plain.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringNotContainsString('xmlns', (string) \file_get_contents($dir . '/suite/psalm.xml'));
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
     public function testAnUnreadableSuiteConfigIsNeverUsed(): void
     {
         $dir = $this->scratchDir();
