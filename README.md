@@ -285,9 +285,11 @@ acme_forbidden(); // error: AcmeForbiddenCall "must not be called"
 acme_count('x');
 ```
 
-- `// error: IssueType` or `// error: IssueType "text"` (`#` works too). A trailing marker applies to its own line;
-  a marker on a line of its own applies to the next line of code, and stacked markers all apply to that line. The
-  text, when given, is a substring of the message. Each marker takes one distinct issue of any severity. A plugin's
+- `// error: IssueType` or `// error: IssueType "text"` (`#` works too), or a list of them separated by commas,
+  such as `// error: TaintedHtml, TaintedTextWithQuotes`. A trailing marker applies to its own line; a marker on a
+  line of its own applies to the next line of code, and stacked markers all apply to that line. The text, when
+  given, is a substring of the message and belongs to the type before it; it may hold commas. Each listed type takes
+  one distinct issue of any severity. A plugin's
   issue types are accepted as written, so a misspelt one shows up as a marker nothing matched.
 - Any other error in the run fails the suite, in fixtures, in `support/` or anywhere else, including occurrences
   Psalm reports once for a group (Psalm 7.45 and later). Unexpected infos are shown and do not fail. A policy that
@@ -329,13 +331,13 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   picks the Psalm binary (default: `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every
   fixture and every issue, with its message. A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
   edited, added or removed meanwhile leaves the suite unchecked.
-- `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the one issue on
-  that line no other marker takes, prints the diff, writes the files and reruns the suite. It writes nothing under a
+- `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the issues on that
+  line no other marker takes (a list when there are several), prints the diff, writes the files and reruns the suite. It writes nothing under a
   CI provider (`GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TF_BUILD`, `JENKINS_URL`, `TEAMCITY_VERSION`,
   `TRAVIS`, `BITBUCKET_BUILD_NUMBER`, `APPVEYOR`, `CODEBUILD_BUILD_ID`, `DRONE` or `SEMAPHORE` set, even empty), when only `CI`
   is set and `--local` is not given (agent harnesses set `CI`; `--local` says the run is local and reviewed), when
   any fixture of the suite is unchecked, when a placeholder was never analysed or its type cannot
-  be written in that scope, or when a `// error: ?` line has no candidate issue or several. A file that changed
+  be written in that scope, or when a `// error: ?` line has no candidate issue (several make a list). A file that changed
   since Psalm read it is not written.
 - `migrate PHPT_DIR SUITE_DIR`: turns each `.phpt` file into a fixture: `--FILE--` becomes the code and each
   `IssueType on line N: message` a marker on line N (for `--EXPECTF--`, with the longest literal part of the

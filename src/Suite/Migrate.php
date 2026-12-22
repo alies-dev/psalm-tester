@@ -610,8 +610,9 @@ final readonly class Migrate
     }
 
     /**
-     * A lone marker trails its line when the line ends in code; several markers, or a line ending
-     * in a `//` comment, stack on their own lines above it, which needs the line to start with code.
+     * The markers of a line are one `// error:` list. It trails its line when the line ends in code;
+     * for a line ending in a `//` comment it goes on its own line above, which needs the line to start
+     * with code.
      *
      * Every placement is checked by reading the result back: each marker must apply to the line it
      * was written for, so nothing lands in inline HTML or a string.
@@ -634,14 +635,14 @@ final readonly class Migrate
 
             [$trails, $starts] = $layout[$line];
 
-            $texts = \array_map(static fn(array $directive): string => '// error: ' . $directive[0] . ($directive[1] === null ? '' : ' "' . $directive[1] . '"'), $directives);
+            $text = '// error: ' . SourceIndex::markerList($directives);
 
-            if (\count($directives) === 1 && $trails) {
-                $lines[$line - 1] .= ' ' . $texts[0];
+            if ($trails) {
+                $lines[$line - 1] .= ' ' . $text;
             } elseif ($starts) {
                 $indent = \substr($lines[$line - 1], 0, \strspn($lines[$line - 1], " \t"));
-                $lines[$line - 1] = \implode("\n", [...\array_map(static fn(string $text): string => $indent . $text, $texts), $lines[$line - 1]]);
-                $inserted += \count($directives);
+                $lines[$line - 1] = $indent . $text . "\n" . $lines[$line - 1];
+                ++$inserted;
             } else {
                 throw new \DomainException('an expected issue on a line no marker can address (inside a string, a comment or inline HTML)');
             }

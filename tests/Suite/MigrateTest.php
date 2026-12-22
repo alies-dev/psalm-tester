@@ -32,7 +32,8 @@ final class MigrateTest extends SuiteTestCase
             'An `on line %d` expectation takes the line of the issue the original run reports.',
         );
         $forbidden = (string) \file_get_contents($suite . '/fixtures/Forbidden.php');
-        self::assertStringContainsString("// error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n\$_ = example_forbidden(); \$_ = example_forbidden(); // two calls\n\$answer = example_answer();\n", $forbidden);
+        // two issues on one line: one list above it, since the line ends in a comment
+        self::assertStringContainsString("// error: ExampleForbiddenCall \"example_forbidden() must not be called\", ExampleForbiddenCall \"example_forbidden() must not be called\"\n\$_ = example_forbidden(); \$_ = example_forbidden(); // two calls\n\$answer = example_answer();\n", $forbidden);
         self::assertStringContainsString(" \\Psalm\\Testing\\assertType('42', \$answer);\n", $forbidden);
         self::assertStringNotContainsString('@psalm-check-type', $forbidden);
         self::assertStringContainsString("    \\Psalm\\Testing\\assertType('42', \$x);\n    return \$x;", (string) \file_get_contents($suite . '/fixtures/BeforeReturn.php'));
@@ -47,7 +48,7 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', $suite]);
 
         self::assertSame(2, $exitCode, $out);
-        self::assertStringContainsString('Forbidden.php:8: assertType(): expected 43, actual 42.', $out);
+        self::assertStringContainsString('Forbidden.php:7: assertType(): expected 43, actual 42.', $out);
     }
 
     public function testEveryDistinctArgsStringGetsItsOwnSuite(): void

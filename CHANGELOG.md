@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - `migrate` resolves issues expected `on line %d` from a run of the original `.phpt` and converts
   `@psalm-check-type` tags into `assertType()` calls when the migrated suite gives them the same verdict.
 
+- Marker lists: `// error: TaintedHtml, TaintedTextWithQuotes "text"`, each listed type taking its own issue. `bless`
+  and `migrate` write them where a line has several expectations.
+
 ### Changed
 
 - `ext-dom`, `ext-tokenizer` and `nikic/php-parser` (already required by Psalm) are now required. The `.phpt` API of 0.4 is unchanged.

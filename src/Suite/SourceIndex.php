@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 /**
- * The expectations of one file, read from PHP tokens: `// error:` markers (comment tokens only)
+ * The expectations of one file, read from PHP tokens: `// error:` markers (comment tokens only;
+ * `// error: A, B "text"` lists several, each taking its own issue)
  * and the calls that name Psalm\Testing\assertType(), keyed by the byte offset of the call. Names
  * resolve like PHP resolves them: namespace, `use function` (aliases included) and `use` imports for
  * qualified names, so another namespace's assertType() is not a site.
@@ -89,17 +90,19 @@ final readonly class SourceIndex
             }
 
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*error:(.*)$/s', $token['text'], $match) === 1) {
-                $parsed = self::parseDirective(\trim($match[1]));
+                $parsed = self::parseMarker(\trim($match[1]));
 
                 if (\is_string($parsed)) {
                     $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => $parsed];
                 } else {
-                    $marker = ['type' => $parsed['type'], 'text' => $parsed['text'], 'offset' => $token['offset'], 'comment' => $token['text']];
+                    foreach ($parsed as $item) {
+                        $marker = ['type' => $item['type'], 'text' => $item['text'], 'offset' => $token['offset'], 'comment' => $token['text']];
 
-                    if ($lastLine === $token['line']) {
-                        $markers[] = ['line' => $token['line']] + $marker;
-                    } else {
-                        $pending[] = [$token['line'], $marker];
+                        if ($lastLine === $token['line']) {
+                            $markers[] = ['line' => $token['line']] + $marker;
+                        } else {
+                            $pending[] = [$token['line'], $marker];
+                        }
                     }
                 }
 
@@ -156,19 +159,45 @@ final readonly class SourceIndex
     }
 
     /**
-     * @return array{type: string, text: ?string}|string the parsed directive or what is wrong with it
+     * The text of a marker for issues: `Type`, `Type "text"`, or a list of them separated by commas;
+     * a text ends at the quote that a comma or the end of the marker follows, so it may hold commas.
+     *
+     * @param list<array{string, ?string}> $items issue type, text
      */
-    private static function parseDirective(string $directive): array|string
+    public static function markerList(array $items): string
     {
-        if ($directive === self::PLACEHOLDER) {
-            return ['type' => self::PLACEHOLDER, 'text' => null];
+        return \implode(', ', \array_map(static fn(array $item): string => $item[0] . ($item[1] === null ? '' : ' "' . $item[1] . '"'), $items));
+    }
+
+    /**
+     * @return list<array{type: string, text: ?string}>|string the listed expectations or what is wrong
+     */
+    private static function parseMarker(string $marker): array|string
+    {
+        if ($marker === self::PLACEHOLDER) {
+            return [['type' => self::PLACEHOLDER, 'text' => null]];
         }
 
-        if (\preg_match('/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+"(.+)")?$/', $directive, $match) !== 1) {
-            return 'expected `error: IssueType` or `error: IssueType "literal text"`';
+        $items = [];
+
+        if (\preg_match_all('/\G\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+"((?:(?!"\s*(?:,|$)).)+)")?\s*(,|$)/s', $marker, $matches, \PREG_SET_ORDER) === 0) {
+            return 'expected `error: IssueType`, `error: IssueType "literal text"` or a list of them separated by commas';
         }
 
-        return ['type' => $match[1], 'text' => ($match[2] ?? '') === '' ? null : $match[2]];
+        $length = 0;
+        $last = '';
+
+        foreach ($matches as $match) {
+            $items[] = ['type' => $match[1], 'text' => ($match[2] ?? '') === '' ? null : $match[2]];
+            $length += \strlen($match[0]);
+            $last = $match[3];
+        }
+
+        if ($length !== \strlen($marker) || $last === ',') {
+            return 'expected `error: IssueType`, `error: IssueType "literal text"` or a list of them separated by commas';
+        }
+
+        return $items;
     }
 
     /**

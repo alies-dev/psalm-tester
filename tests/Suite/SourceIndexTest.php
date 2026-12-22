@@ -32,11 +32,23 @@ final class SourceIndexTest extends TestCase
         self::assertSame([], $index->malformed);
     }
 
+    public function testAListMarkerHoldsOneExpectationPerItem(): void
+    {
+        $index = SourceIndex::fromContents("<?php\nfoo(); // error: TaintedHtml, TaintedTextWithQuotes \"a, b\", InvalidArgument\n# error: A \"say \"hi\" now\"\nbar();\n");
+
+        self::assertSame(
+            [[2, 'TaintedHtml', null], [2, 'TaintedTextWithQuotes', 'a, b'], [2, 'InvalidArgument', null], [4, 'A', 'say "hi" now']],
+            \array_map(static fn(array $marker): array => [$marker['line'], $marker['type'], $marker['text']], $index->markers),
+        );
+        self::assertSame([], $index->malformed);
+        self::assertSame('A, B "x, y"', SourceIndex::markerList([['A', null], ['B', 'x, y']]));
+    }
+
     public function testMalformedDirectivesAreReported(): void
     {
-        $index = SourceIndex::fromContents("<?php\nfoo(); // error: Invalid Argument\nbar(); // error:\n// error: Dangling\n");
+        $index = SourceIndex::fromContents("<?php\nfoo(); // error: Invalid Argument\nbar(); // error:\nbaz(); // error: A,\nqux(); // error: A, , B\n// error: Dangling\n");
 
-        self::assertSame([2, 3, 4], \array_column($index->malformed, 'line'));
+        self::assertSame([2, 3, 4, 5, 6], \array_column($index->malformed, 'line'));
         self::assertSame([], $index->markers);
     }
 
