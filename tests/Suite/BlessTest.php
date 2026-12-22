@@ -19,6 +19,11 @@ final class BlessTest extends SuiteTestCase
         assertType('?', example_answer());
         assertType('?', [new Box()]);
         assertType(value: example_answer(), expected: '?');
+        assertType('?', example_answer(),);
+        assertType(
+            value: example_answer(),
+            expected: '?',
+        );
         $_ = example_forbidden(); // error: ?
 
         PHP;
@@ -44,6 +49,11 @@ final class BlessTest extends SuiteTestCase
             assertType('42', example_answer());
             assertType('list{Box}', [new Box()]);
             assertType(value: example_answer(), expected: '42');
+            assertType('42', example_answer(),);
+            assertType(
+                value: example_answer(),
+                expected: '42',
+            );
             $_ = example_forbidden(); // error: ExampleForbiddenCall "example_forbidden() must not be called"
 
             PHP, \file_get_contents($fixture));
@@ -70,7 +80,7 @@ final class BlessTest extends SuiteTestCase
         [$exitCode, , $err] = self::cli(['bless', $fixture]);
 
         self::assertSame(1, $exitCode);
-        self::assertStringContainsString('Bless.php:17: the placeholder was never analysed', $err);
+        self::assertStringContainsString('Bless.php:22: the placeholder was never analysed', $err);
         self::assertSame($contents, \file_get_contents($fixture));
     }
 

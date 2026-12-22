@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Suite;
 
+use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
+
 /**
  * A suite directory: psalm.xml, fixtures/ (one test per file) and the optional support/. The
  * inventory comes from disk, independent of what Psalm visits.
@@ -16,6 +18,8 @@ final readonly class Suite
      * @param list<string> $pluginClasses <pluginClass> entries of psalm.xml
      * @param list<string> $fixtures real paths, sorted
      * @param list<string> $support real paths, sorted
+     * @param bool $handlesCarrier psalm.xml has an issue handler for the polyfill's PsalmTesterWitness
+     * @param bool $reportsInfo false when psalm.xml sets reportInfo to anything but true
      */
     private function __construct(
         public string $directory,
@@ -23,6 +27,8 @@ final readonly class Suite
         public array $pluginClasses,
         public array $fixtures,
         public array $support,
+        public bool $handlesCarrier,
+        public bool $reportsInfo,
     ) {}
 
     /**
@@ -36,12 +42,16 @@ final readonly class Suite
             throw new \InvalidArgumentException(\sprintf('%s is not a suite: it needs psalm.xml and fixtures/.', $directory));
         }
 
+        [$plugins, $handlesCarrier, $reportsInfo] = self::readConfig($real . '/psalm.xml');
+
         return new self(
             $real,
             $real . '/psalm.xml',
-            self::pluginClasses($real . '/psalm.xml'),
+            $plugins,
             self::phpFiles($real . '/fixtures'),
             self::phpFiles($real . '/support'),
+            $handlesCarrier,
+            $reportsInfo,
         );
     }
 
@@ -103,24 +113,36 @@ final readonly class Suite
     }
 
     /**
-     * @return list<string>
+     * What the runner needs from psalm.xml: the plugin entry points, whether it handles the
+     * polyfill's issue type, and whether it reports infos (Psalm reads a boolean attribute as true only
+     * for "true" and "1").
+     *
+     * @return array{list<string>, bool, bool}
      */
-    private static function pluginClasses(string $config): array
+    private static function readConfig(string $config): array
     {
         $dom = new \DOMDocument();
 
         if (!@$dom->load($config)) {
-            return [];
+            return [[], false, true];
         }
 
         $dom->xinclude();
         $classes = [];
+        $handlesCarrier = $dom->getElementsByTagName(VerifyPlugin::CARRIER)->length > 0;
 
         foreach ($dom->getElementsByTagName('pluginClass') as $element) {
             $classes[] = \ltrim($element->getAttribute('class'), '\\');
         }
 
-        return $classes;
+        foreach ($dom->getElementsByTagName('PluginIssue') as $element) {
+            $handlesCarrier = $handlesCarrier || $element->getAttribute('name') === VerifyPlugin::CARRIER;
+        }
+
+        $root = $dom->documentElement;
+        $reportsInfo = $root === null || !$root->hasAttribute('reportInfo') || \in_array($root->getAttribute('reportInfo'), ['true', '1'], true);
+
+        return [$classes, $handlesCarrier, $reportsInfo];
     }
 
     /**

@@ -148,8 +148,11 @@ final class VerifyPlugin implements
         $file = $source->getFilePath();
 
         if (IssueBuffer::isRecording()) {
-            if (self::$carried === []) {
-                Config::getInstance()->setCustomErrorLevel(self::CARRIER, Config::REPORT_INFO);
+            $config = Config::getInstance();
+
+            // A handler the user configured stays; the runner then reports the suite unchecked.
+            if (!isset($config->getIssueHandlers()[self::CARRIER])) {
+                $config->setCustomErrorLevel(self::CARRIER, Config::REPORT_INFO);
             }
 
             self::$carried[$file] = true;

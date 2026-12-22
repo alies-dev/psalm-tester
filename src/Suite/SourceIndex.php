@@ -73,13 +73,15 @@ final readonly class SourceIndex
                 continue;
             }
 
-            if ($token['text'] === '{' || $id === \T_CURLY_OPEN || $id === \T_DOLLAR_OPEN_CURLY_BRACES) {
+            // Only punctuation tokens: a brace inside inline HTML or a string is text.
+            if (($id === null && $token['text'] === '{') || $id === \T_CURLY_OPEN || $id === \T_DOLLAR_OPEN_CURLY_BRACES) {
                 ++$depth;
-            } elseif ($token['text'] === '}') {
+            } elseif ($id === null && $token['text'] === '}') {
                 --$depth;
             } elseif ($id === \T_NAMESPACE && ($next = self::nextSignificant($tokens, $i)) !== null && \in_array($tokens[$next]['id'], [\T_STRING, \T_NAME_QUALIFIED, null], true)) {
                 $namespace = $tokens[$next]['id'] === null ? '' : \strtolower($tokens[$next]['text']);
-                $braced = $tokens[$next]['text'] === '{' || $tokens[self::nextSignificant($tokens, $next) ?? $next]['text'] === '{';
+                $after = $tokens[self::nextSignificant($tokens, $next) ?? $next];
+                $braced = ($tokens[$next]['id'] === null && $tokens[$next]['text'] === '{') || ($after['id'] === null && $after['text'] === '{');
                 $useDepth = $braced ? $depth + 1 : $depth;
                 $imports = ['function' => [], 'class' => []];
             } elseif ($id === \T_USE && $depth === $useDepth && ($tokens[self::nextSignificant($tokens, $i) ?? $i]['text'] ?? '') !== '(') {
@@ -272,10 +274,14 @@ final readonly class SourceIndex
         $nesting = 0;
 
         for ($j = $open === null ? null : self::nextSignificant($tokens, $open); $j !== null; $j = self::nextSignificant($tokens, $j)) {
-            $text = $tokens[$j]['text'];
+            $text = $tokens[$j]['id'] === null ? $tokens[$j]['text'] : '';
 
             if ($nesting === 0 && ($text === ',' || $text === ')')) {
-                $arguments[] = $current;
+                // A trailing comma ends the list without another argument.
+                if ($current !== [] || $text === ',') {
+                    $arguments[] = $current;
+                }
+
                 $current = [];
 
                 if ($text === ')') {
@@ -285,7 +291,7 @@ final readonly class SourceIndex
                 continue;
             }
 
-            $nesting += \in_array($text, ['(', '[', '{'], true) || \in_array($tokens[$j]['id'], [\T_CURLY_OPEN, \T_DOLLAR_OPEN_CURLY_BRACES], true) ? 1 : (\in_array($text, [')', ']', '}'], true) ? -1 : 0);
+            $nesting += \in_array($text, ['(', '[', '{'], true) || \in_array($tokens[$j]['id'], [\T_CURLY_OPEN, \T_DOLLAR_OPEN_CURLY_BRACES, \T_ATTRIBUTE], true) ? 1 : (\in_array($text, [')', ']', '}'], true) ? -1 : 0);
             $current[] = $j;
         }
 

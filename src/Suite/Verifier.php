@@ -50,6 +50,10 @@ final readonly class Verifier
             }
         }
 
+        if ($suite->handlesCarrier) {
+            $problems[] = ['verdict' => Verdict::Unchecked, 'message' => \sprintf('psalm.xml has an issue handler for %s, the issue type the polyfill uses for assertType() calls inside loops: remove it.', VerifyPlugin::CARRIER)];
+        }
+
         if ($suite->pluginClasses === []) {
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'psalm.xml lists no <pluginClass>, so no plugin is under test.'];
         }
@@ -84,7 +88,7 @@ final readonly class Verifier
             $support = \in_array($file, $suite->support, true);
             $index = SourceIndex::fromContents($sources[$file] ?? '');
             $positiveControl = $positiveControl || (!$support && $index->hasExpectations());
-            $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes);
+            $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes, $suite->reportsInfo);
         }
 
         if (!$positiveControl) {
@@ -103,7 +107,7 @@ final readonly class Verifier
      * @param list<ReportedIssue> $issues
      * @param array<string, true> $reportedTypes
      */
-    private function verifyFile(string $file, bool $support, SourceIndex $index, Evidence $evidence, array $issues, array $reportedTypes): FileResult
+    private function verifyFile(string $file, bool $support, SourceIndex $index, Evidence $evidence, array $issues, array $reportedTypes, bool $reportsInfo): FileResult
     {
         $at = fn(int $line): string => $this->relative($file) . ':' . $line;
         $unchecked = [];
@@ -125,7 +129,7 @@ final readonly class Verifier
 
         if ($evidence->failure === null && isset($evidence->completed[$file])) {
             foreach ($index->sites as $site) {
-                $this->checkSite($site, $evidence->witnesses[$file][$site['offset']] ?? [], $at, $unchecked, $failures);
+                $this->checkSite($site, $evidence->witnesses[$file][$site['offset']] ?? [], $at, $reportsInfo, $unchecked, $failures);
             }
         }
 
@@ -201,10 +205,12 @@ final readonly class Verifier
      * @param-out list<string> $unchecked
      * @param-out list<string> $failures
      */
-    private function checkSite(array $site, array $witnesses, \Closure $at, array &$unchecked, array &$failures): void
+    private function checkSite(array $site, array $witnesses, \Closure $at, bool $reportsInfo, array &$unchecked, array &$failures): void
     {
         if ($witnesses === []) {
-            $unchecked[] = \sprintf('%s: assertType() was never analysed (unreachable code or a scope Psalm skipped).', $at($site['line']));
+            $unchecked[] = $reportsInfo
+                ? \sprintf('%s: assertType() was never analysed (unreachable code or a scope Psalm skipped).', $at($site['line']))
+                : \sprintf('%s: assertType() left no witness; psalm.xml sets reportInfo="false", which drops the witnesses of calls inside loops and other passes Psalm records: remove it.', $at($site['line']));
 
             return;
         }

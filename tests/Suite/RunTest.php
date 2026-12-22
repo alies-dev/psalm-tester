@@ -115,6 +115,35 @@ final class RunTest extends SuiteTestCase
             'Included.php: Psalm did not analyse this file as a project file',
         ];
 
+        $deadAlias = "use function Psalm\\Testing\\assertType as same;\n\nfunction dead(): void\n{\n    return;\n    same('int', 1);\n}\n";
+
+        yield 'a dead aliased assertType after inline HTML with a brace' => [
+            ['fixtures/Dead.php' => "{<?php\n\n" . $deadAlias],
+            255,
+            'Dead.php:8: assertType() was never analysed',
+        ];
+
+        yield 'a dead aliased assertType after a string with braces' => [
+            ['fixtures/Dead.php' => "<?php\n\n\$x = 1;\necho \"{\$x}{\";\n\n" . $deadAlias],
+            255,
+            'Dead.php:11: assertType() was never analysed',
+        ];
+
+        yield 'an issue handler for the polyfill\'s issue type' => [
+            ['psalm.xml' => \str_replace('</projectFiles>', '</projectFiles><issueHandlers><PluginIssue name="PsalmTesterWitness" errorLevel="suppress"/></issueHandlers>', self::config())],
+            255,
+            'psalm.xml has an issue handler for PsalmTesterWitness',
+        ];
+
+        yield 'a loop assertType with reportInfo="false"' => [
+            [
+                'psalm.xml' => \str_replace('<psalm', '<psalm reportInfo="false"', self::config()),
+                'fixtures/Loop.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\n/**\n * @psalm-pure\n * @param list<int> \$items\n */\nfunction last_item(array \$items): ?int\n{\n    \$last = null;\n\n    foreach (\$items as \$item) {\n        assertType('int|null', \$last);\n        \$last = \$item;\n    }\n\n    return \$last;\n}\n",
+            ],
+            255,
+            'Loop.php:14: assertType() left no witness; psalm.xml sets reportInfo="false"',
+        ];
+
         yield 'a misspelt plugin issue type' => [
             ['fixtures/Typo.php' => "<?php\n\n\$_ = example_forbidden(); // error: ExampleForbidenCall\n"],
             2,
