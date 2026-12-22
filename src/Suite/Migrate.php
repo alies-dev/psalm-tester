@@ -45,38 +45,64 @@ final readonly class Migrate
         }
 
         $suiteDir = \rtrim($this->absolute($suiteDir), '/');
-        $suites = [];
+        $groups = [];
         $skipped = [];
-        $migrated = 0;
 
         foreach (self::phptFiles($phptDir) as $phpt) {
             $relative = \substr($phpt, \strlen($phptDir) + 1);
 
             try {
-                [$config, $code] = $this->convert($phpt, $defaultConfig);
+                [$key, $config, $code] = $this->convert($phpt, $defaultConfig);
             } catch (\DomainException $e) {
                 $skipped[$e->getMessage()][] = $relative;
 
                 continue;
             }
 
-            $suites[$config] ??= $config === $defaultConfig ? $suiteDir : $suiteDir . '-' . \strtolower((string) \preg_replace('/[^A-Za-z0-9]+/', '-', \basename($config, '.xml')));
-            $target = $suites[$config] . '/fixtures/' . \substr($relative, 0, -5) . '.php';
+            $groups[$key] ??= ['config' => $config, 'fixtures' => []];
+            $groups[$key]['fixtures'][$relative] = $code;
+        }
 
-            if (\file_exists($target)) {
-                $skipped['the target fixture already exists'][] = $relative;
+        $used = [];
+        $suites = [];
+        $migrated = 0;
+        $failures = [];
+
+        foreach ($groups as $key => $group) {
+            $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $used);
+
+            if ($dir === null) {
+                $skipped[\sprintf('%s/psalm.xml exists and is not the config these fixtures ran with', $suiteDir)] = \array_keys($group['fixtures']);
 
                 continue;
             }
 
-            @\mkdir(\dirname($target), 0777, true);
-            \file_put_contents($target, $code);
-            ++$migrated;
-        }
+            $used[$dir] = true;
+            $written = 0;
 
-        foreach ($suites as $config => $dir) {
-            if (!\file_exists($dir . '/psalm.xml')) {
-                \file_put_contents($dir . '/psalm.xml', self::suiteConfig($config, $dir));
+            foreach ($group['fixtures'] as $relative => $code) {
+                $target = $dir . '/fixtures/' . \substr($relative, 0, -5) . '.php';
+                $directory = \dirname($target);
+
+                if (\file_exists($target)) {
+                    $skipped['the target fixture already exists'][] = $relative;
+                } elseif ((!\is_dir($directory) && !@\mkdir($directory, 0777, true) && !\is_dir($directory)) || @\file_put_contents($target, $code) !== \strlen($code)) {
+                    $skipped['the fixture could not be written'][] = $relative;
+                } else {
+                    ++$written;
+                }
+            }
+
+            if ($written === 0) {
+                continue;
+            }
+
+            $migrated += $written;
+            $suites[] = $dir;
+            $config = $this->suiteConfig($group['config'], $dir);
+
+            if (!\file_exists($dir . '/psalm.xml') && @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config)) {
+                $failures[] = \sprintf('Failed to write %s/psalm.xml: its %d fixtures have no config.', $dir, $written);
             }
         }
 
@@ -87,19 +113,50 @@ final readonly class Migrate
             $report .= \sprintf("Not migrated, %s (%d):\n  %s\n", $reason, \count($files), \implode("\n  ", $files));
         }
 
-        \fwrite($this->out, $report);
+        \fwrite($this->out, $report . \implode('', \array_map(static fn(string $failure): string => $failure . "\n", $failures)));
 
-        return 0;
+        return $failures === [] ? 0 : 1;
     }
 
     /**
-     * @return array{string, string} the config the fixture ran with and the fixture's code
+     * The suite directory of one --ARGS-- group: SUITE_DIR for fixtures without --ARGS--, else
+     * SUITE_DIR-<config name>, numbered from 2 when another group or another config has it. Null when
+     * SUITE_DIR already holds a different config.
+     *
+     * @param array<string, true> $used
+     */
+    private function suiteDirectory(string $suiteDir, string $key, string $config, array $used): ?string
+    {
+        $base = $key === '' ? $suiteDir : $suiteDir . '-' . \strtolower(\trim((string) \preg_replace('/[^A-Za-z0-9]+/', '-', \basename($config, '.xml')), '-'));
+
+        for ($n = 1; ; ++$n) {
+            $dir = $n === 1 ? $base : $base . '-' . $n;
+            $existing = @\file_get_contents($dir . '/psalm.xml');
+
+            if (!isset($used[$dir]) && ($existing === false || $existing === $this->suiteConfig($config, $dir))) {
+                return $dir;
+            }
+
+            if ($key === '') {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * @return array{string, string, string} the --ARGS-- group, the config the fixture ran with and the fixture's code
      * @throws \DomainException naming what cannot be represented
      */
     private function convert(string $phpt, string $defaultConfig): array
     {
+        $raw = @\file_get_contents($phpt);
+
+        if ($raw === false) {
+            throw new \DomainException('the .phpt cannot be read');
+        }
+
         try {
-            $sections = PhptParser::parseSource((string) \file_get_contents($phpt), $phpt);
+            $sections = PhptParser::parseSource($raw, $phpt);
         } catch (\InvalidArgumentException|\LogicException $e) {
             throw new \DomainException('the .phpt does not parse: ' . (string) \preg_replace('/ in \S+\.phpt/', '', $e->getMessage()));
         }
@@ -137,15 +194,25 @@ final readonly class Migrate
             }
 
             $text = isset($sections['EXPECT']) ? SourceIndex::markerText($match[3]) : self::longestLiteral($match[3]);
-            $markers[(int) $match[2] - $firstLine + 1][] = $match[1] . ($text === '' ? '' : ' "' . $text . '"');
+            $markers[(int) $match[2] - $firstLine + 1][] = [$match[1], $text === '' ? null : $text];
         }
 
-        return [$this->config($sections['ARGS'][0] ?? '', $defaultConfig), self::placeMarkers($code . "\n", $markers)];
+        [$key, $config] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
+
+        return [$key, $config, self::placeMarkers($code . "\n", $markers)];
     }
 
-    private function config(string $arguments, string $defaultConfig): string
+    /**
+     * @return array{string, string} the group key (the --ARGS-- words) and the config they name
+     */
+    private function config(string $arguments, string $defaultConfig): array
     {
-        $tokens = ArgumentTokenizer::tokenize($arguments);
+        try {
+            $tokens = ArgumentTokenizer::tokenize($arguments);
+        } catch (\InvalidArgumentException $e) {
+            throw new \DomainException('--ARGS-- does not parse: ' . $e->getMessage());
+        }
+
         $config = $defaultConfig;
 
         for ($i = 0, $count = \count($tokens); $i < $count; ++$i) {
@@ -166,20 +233,26 @@ final readonly class Migrate
             throw new \DomainException(\sprintf('--ARGS-- %s has no suite equivalent', $token));
         }
 
-        return $config;
+        return [\implode("\0", $tokens), $config];
     }
 
     /**
      * A lone marker trails its line when the line ends in code; several markers, or a line ending
      * in a `//` comment, stack on their own lines above it, which needs the line to start with code.
      *
-     * @param array<int, list<string>> $markers line => directives
+     * Every placement is checked by reading the result back: each marker must apply to the line it
+     * was written for, so nothing lands in inline HTML or a string.
+     *
+     * @param array<int, list<array{string, ?string}>> $markers line => [issue type, text]
      * @throws \DomainException
      */
     private static function placeMarkers(string $code, array $markers): string
     {
         $lines = \explode("\n", $code);
         $layout = self::layout($code);
+        \ksort($markers);
+        $expected = [];
+        $inserted = 0;
 
         foreach ($markers as $line => $directives) {
             if (!isset($layout[$line])) {
@@ -188,17 +261,34 @@ final readonly class Migrate
 
             [$trails, $starts] = $layout[$line];
 
+            $texts = \array_map(static fn(array $directive): string => '// error: ' . $directive[0] . ($directive[1] === null ? '' : ' "' . $directive[1] . '"'), $directives);
+
             if (\count($directives) === 1 && $trails) {
-                $lines[$line - 1] .= ' // error: ' . $directives[0];
+                $lines[$line - 1] .= ' ' . $texts[0];
             } elseif ($starts) {
                 $indent = \substr($lines[$line - 1], 0, \strspn($lines[$line - 1], " \t"));
-                $lines[$line - 1] = \implode("\n", [...\array_map(static fn(string $directive): string => $indent . '// error: ' . $directive, $directives), $lines[$line - 1]]);
+                $lines[$line - 1] = \implode("\n", [...\array_map(static fn(string $text): string => $indent . $text, $texts), $lines[$line - 1]]);
+                $inserted += \count($directives);
             } else {
-                throw new \DomainException('an expected issue on a line no marker can address (inside a string or comment)');
+                throw new \DomainException('an expected issue on a line no marker can address (inside a string, a comment or inline HTML)');
+            }
+
+            foreach ($directives as [$type, $text]) {
+                $expected[] = ($line + $inserted) . ' ' . $type . ' ' . (string) $text;
             }
         }
 
-        return \implode("\n", $lines);
+        $result = \implode("\n", $lines);
+        $index = SourceIndex::fromContents($result);
+        $actual = \array_map(static fn(array $marker): string => $marker['line'] . ' ' . $marker['type'] . ' ' . (string) $marker['text'], $index->markers);
+        \sort($expected);
+        \sort($actual);
+
+        if ($index->malformed !== [] || $actual !== $expected) {
+            throw new \DomainException('an expected issue on a line no marker can address (inside a string, a comment or inline HTML)');
+        }
+
+        return $result;
     }
 
     /**
@@ -253,7 +343,7 @@ final readonly class Migrate
 
     private static function isCode(?int $id): bool
     {
-        return !\in_array($id, [\T_WHITESPACE, \T_COMMENT, \T_DOC_COMMENT, \T_INLINE_HTML, \T_OPEN_TAG], true);
+        return !\in_array($id, [\T_WHITESPACE, \T_COMMENT, \T_DOC_COMMENT, \T_INLINE_HTML, \T_OPEN_TAG, \T_OPEN_TAG_WITH_ECHO, \T_CLOSE_TAG], true);
     }
 
     /**
@@ -268,13 +358,16 @@ final readonly class Migrate
         return $parts[0] ?? '';
     }
 
-    private static function suiteConfig(string $config, string $suiteDir): string
+    private function suiteConfig(string $config, string $suiteDir): string
     {
         $dom = new \DOMDocument();
         $dom->preserveWhiteSpace = true;
         $dom->load($config);
         $root = $dom->documentElement ?? throw new \RuntimeException(\sprintf('%s has no root element.', $config));
-        $from = \dirname($config);
+        // With resolveFromConfigFile="false" Psalm read the config's paths from the directory 0.4 ran
+        // in; the suite's config resolves every path from its own directory.
+        $from = $root->getAttribute('resolveFromConfigFile') === 'false' ? $this->cwd : \dirname($config);
+        $root->removeAttribute('resolveFromConfigFile');
 
         // 0.4 passed the fixtures as file arguments, where Psalm never looks for unused code; a suite
         // is analysed as a project, where Psalm 7 does unless the config says otherwise.
