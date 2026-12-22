@@ -322,7 +322,7 @@ final readonly class Migrate
             'directives' => $directives,
             'unmet' => $unmet,
             // %a, %A or a raw %r...%r may span issues; `%%` is a literal percent
-            'absorbs' => isset($sections['EXPECTF']) && \preg_match('/%[aAr]/', \str_replace('%%', '', $expectation)) === 1,
+            'absorbs' => isset($sections['EXPECTF']) && (self::mayBeRaw($expectation) || \preg_match('/%[aA]/', \str_replace('%%', '', $expectation)) === 1),
         ];
     }
 
@@ -474,7 +474,7 @@ final readonly class Migrate
 
         foreach ($expected as $i => $row) {
             // a raw regex can depend on the rest of the output (lookarounds, conditions on other rows' groups)
-            if (\str_contains(\str_replace('%%', '', $row['message']), '%r')) {
+            if (self::mayBeRaw($row['message'])) {
                 throw new \DomainException('an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own');
             }
 
@@ -1008,12 +1008,28 @@ final readonly class Migrate
     }
 
     /**
-     * The longest literal part of an EXPECTF message, between format specifiers.
+     * Whether an EXPECTF pattern may hold a raw `%r...%r` regex. PHPUnit pairs the `%r` delimiters
+     * before it reads `%%`, so a `%r` after a `%` counts too (`%%r(?<=%)foo%%r` matches `%foo%`).
+     */
+    private static function mayBeRaw(string $format): bool
+    {
+        return \str_contains($format, '%r');
+    }
+
+    /**
+     * The longest literal part of an EXPECTF message, between format specifiers: raw `%r...%r`
+     * sections first, as PHPUnit pairs them, then `%%` and the other specifiers.
      */
     private static function longestLiteral(string $format): string
     {
-        $parts = \preg_split('/%r.*?%r|%[a-zA-Z]/', \str_replace('%%', "\0", $format)) ?: [];
-        $parts = \array_map(static fn(string $part): string => SourceIndex::markerText(\str_replace("\0", '%', $part)), $parts);
+        $parts = [];
+
+        foreach (\preg_split('/%r.*?%r/s', $format) ?: [] as $chunk) {
+            foreach (\preg_split('/%[a-zA-Z]/', \str_replace('%%', "\0", $chunk)) ?: [] as $part) {
+                $parts[] = SourceIndex::markerText(\str_replace("\0", '%', $part));
+            }
+        }
+
         \usort($parts, static fn(string $a, string $b): int => \strlen($b) <=> \strlen($a));
 
         return $parts[0] ?? '';

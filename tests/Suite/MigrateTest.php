@@ -307,6 +307,8 @@ final class MigrateTest extends SuiteTestCase
         \file_put_contents($dir . '/phpt/SameLine.phpt', "--FILE--\n<?php\n\$_ = [example_zero(), example_forbidden()];\n--EXPECTF--\nExampleForbiddenCall on line %d: 0\nExampleForbiddenCall on line 3: %s\n");
         // any %r: a condition on another row's group, a lookaround, ...
         \file_put_contents($dir . '/phpt/Raw.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: %rexample_forbidden.*%r\n");
+        // PHPUnit pairs %r before it reads %%: this holds the raw section `(?<=%)foo%`
+        \file_put_contents($dir . '/phpt/Percent.phpt', "--FILE--\n<?php\n/**\n * @psalm-pure\n * @param 'a' \$s\n */\nfunction percent_raw(string \$s): int { return 0; }\n\$_ = percent_raw('%foo%');\n--EXPECTF--\nInvalidArgument on line %d: Argument 1 of percent_raw expects 'a', but '%%r(?<=%)foo%%r' provided\n");
         // Astra: a lookbehind matches in the whole output but not on one message
         \file_put_contents($dir . '/phpt/Lookbehind.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: %r(?<=: )example_forbidden.*%r\n");
 
@@ -317,7 +319,15 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("Not migrated, an issue `on line %d` that more than one issue of the original run matches (1):\n  Swap.phpt", $out);
         // PHPUnit 11 builds the whole pattern so that the lookbehind already fails the original run
         self::assertMatchesRegularExpression("/Not migrated, (an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(\\d\\):\n  Lookbehind.phpt\n/", $out);
-        self::assertMatchesRegularExpression("/Not migrated, (an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(\\d\\):\n(  Lookbehind.phpt\n)?  Raw.phpt\n/", $out);
+        self::assertMatchesRegularExpression("/Not migrated, (an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own|the original .phpt does not pass in 0.4 mode.*) \\(\\d\\):\n(  Lookbehind.phpt\n)?(  Percent.phpt\n)?  Raw.phpt\n/", $out);
+        // PHPUnit 11 has no %r: there `%%r` is a literal and the original run fails
+        self::assertMatchesRegularExpression(
+            \version_compare(\PHPUnit\Runner\Version::id(), '12', '>=')
+                ? "/Not migrated, an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own \\(\\d\\):\n(  Lookbehind.phpt\n)?  Percent.phpt\n/"
+                : "/Not migrated, the original .phpt does not pass in 0.4 mode.* \\(\\d\\):\n(  Lookbehind.phpt\n)?  Percent.phpt\n/",
+            $out,
+        );
+        self::assertFileDoesNotExist($dir . '/suite/fixtures/Percent.php');
         self::assertFileDoesNotExist($dir . '/suite/fixtures/Raw.php');
         self::assertSame("<?php\n\$_ = [example_zero(), example_forbidden()]; // error: ExampleForbiddenCall \"0\", ExampleForbiddenCall\n", \file_get_contents($dir . '/suite/fixtures/SameLine.php'));
 
