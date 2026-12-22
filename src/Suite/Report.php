@@ -7,11 +7,16 @@ namespace AliesDev\PsalmTester\Suite;
 /**
  * Renders suite results as text or JSON. Narrowing to some fixtures changes only which fixture
  * lines are printed; suite problems, support files and the exit code always cover the whole suite.
+ * The text sums up issues outside the suite's files per issue type and place, so it fits a screen;
+ * the JSON lists every issue.
  *
  * @internal
  */
 final readonly class Report
 {
+    /** The (issue type, place) groups of issues outside the suite's files printed per suite and kind. */
+    private const GROUPS = 10;
+
     /**
      * @param list<array{result: SuiteResult, display: ?list<string>}> $runs display: real paths of
      *     fixtures or directories to print, null for all
@@ -79,12 +84,23 @@ final readonly class Report
                 }
             }
 
+            $outside = [];
+
             foreach ($result->problems as $problem) {
+                if (isset($problem['issue'])) {
+                    $outside[] = $problem['issue'];
+
+                    continue;
+                }
+
                 $out .= \sprintf("  %-9s  suite: %s\n", \strtoupper($problem['verdict']->value), \str_replace("\n", "\n             ", $problem['message']));
             }
 
-            foreach ($result->notes as $note) {
-                $out .= '  note       ' . $note . "\n";
+            $out .= $this->outside($outside, '  FAIL       suite: ', 'error');
+            $out .= $this->outside($result->notes, '  note       ', 'info');
+
+            if (\count($outside) + \count($result->notes) > 1) {
+                $out .= "             Every issue with its message: psalm-tester run --format=json\n";
             }
 
             if ($hidden['fail'] + $hidden['unchecked'] > 0) {
@@ -120,12 +136,66 @@ final readonly class Report
                 'verdict' => $result->verdict()->value,
                 'exit' => $result->verdict()->exitCode(),
                 'problems' => \array_map(static fn(array $problem): array => ['verdict' => $problem['verdict']->value, 'message' => $problem['message']], $result->problems),
-                'notes' => $result->notes,
+                'notes' => \array_map(fn(ReportedIssue $issue): string => 'Info outside the suite\'s files: ' . $this->verifier->describe($issue), $result->notes),
                 'files' => $files,
             ];
         }
 
         return \json_encode(['exit' => $this->exitCode(), 'suites' => $suites], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR | \JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+    }
+
+    /**
+     * One line per (issue type, place) group, the largest first; a group of one is the issue itself.
+     *
+     * @param list<ReportedIssue> $issues
+     */
+    private function outside(array $issues, string $prefix, string $kind): string
+    {
+        $groups = [];
+
+        foreach ($issues as $issue) {
+            $groups[$issue->type . "\0" . self::place($this->verifier->relative($issue->file))][] = $issue;
+        }
+
+        \uasort($groups, static fn(array $a, array $b): int => \count($b) <=> \count($a));
+        $out = '';
+        $shown = 0;
+
+        foreach ($groups as $group) {
+            if (++$shown > self::GROUPS) {
+                $rest = \array_slice($groups, self::GROUPS);
+                $out .= \sprintf("%s%d more %ss outside the suite's files in %d more (issue type, place) groups.\n", $prefix, \array_sum(\array_map('count', $rest)), $kind, \count($rest));
+
+                break;
+            }
+
+            $type = $group[0]->type;
+            $place = self::place($this->verifier->relative($group[0]->file));
+            $out .= \count($group) === 1
+                ? \sprintf("%s%s outside the suite's files: %s\n", $prefix, \ucfirst($kind), $this->verifier->describe($group[0]))
+                : \sprintf("%s%d %ss %s outside the suite's files, in %s (first: %s:%d)\n", $prefix, \count($group), $kind, $type, $place, $this->verifier->relative($group[0]->file), $group[0]->line);
+        }
+
+        return $out;
+    }
+
+    /**
+     * The Composer package (vendor/<vendor>/<package>) or top-level directory of a path relative to
+     * the working directory; for a path outside it, its directory.
+     */
+    private static function place(string $path): string
+    {
+        if (\str_starts_with($path, '/')) {
+            return \dirname($path);
+        }
+
+        $parts = \explode('/', $path);
+
+        return match (true) {
+            \count($parts) === 1 => $path,
+            $parts[0] === 'vendor' && \count($parts) > 3 => \implode('/', \array_slice($parts, 0, 3)),
+            default => $parts[0],
+        };
     }
 
     /**

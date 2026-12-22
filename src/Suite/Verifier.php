@@ -75,9 +75,9 @@ final readonly class Verifier
             } elseif ($suite->contains($issue->file)) {
                 $issuesByFile[$issue->file][] = $issue;
             } elseif ($issue->isError) {
-                $problems[] = ['verdict' => Verdict::Fail, 'message' => 'Unexpected error outside the suite\'s files: ' . $this->describe($issue)];
+                $problems[] = ['verdict' => Verdict::Fail, 'message' => 'Unexpected error outside the suite\'s files: ' . $this->describe($issue), 'issue' => $issue];
             } else {
-                $notes[] = 'Info outside the suite\'s files: ' . $this->describe($issue);
+                $notes[] = $issue;
             }
         }
 
@@ -211,9 +211,9 @@ final readonly class Verifier
             $unmatched[] = $issue;
 
             if ($issue->isError) {
-                $failures[] = 'unexpected ' . $this->describe($issue);
+                $failures[] = \sprintf('%s:%d: unexpected %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
             } else {
-                $notes[] = 'unexpected info (does not fail) ' . $this->describe($issue);
+                $notes[] = \sprintf('%s:%d: unexpected info (does not fail) %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
             }
         }
 
@@ -324,8 +324,8 @@ final readonly class Verifier
         return false;
     }
 
-    private function describe(ReportedIssue $issue): string
+    public function describe(ReportedIssue $issue): string
     {
-        return \sprintf('%s:%d %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
+        return \sprintf('%s:%d: %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
     }
 }

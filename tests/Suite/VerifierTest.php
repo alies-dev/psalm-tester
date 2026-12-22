@@ -24,7 +24,7 @@ final class VerifierTest extends SuiteTestCase
         ]), $suite->snapshot(), []);
 
         self::assertSame(Verdict::Pass, $result->verdict(), \implode("\n", $result->files[$file]->failures));
-        self::assertSame(['unexpected info (does not fail) fixtures/A.php:4 MixedAssignment: Unable to determine the type'], $result->files[$file]->notes);
+        self::assertSame(['fixtures/A.php:4: unexpected info (does not fail) MixedAssignment: Unable to determine the type'], $result->files[$file]->notes);
     }
 
     public function testAnErrorOutsideTheSuitesFilesFailsTheSuite(): void
@@ -37,7 +37,7 @@ final class VerifierTest extends SuiteTestCase
         ]), $suite->snapshot(), []);
 
         self::assertSame(Verdict::Fail, $result->verdict());
-        self::assertSame('Unexpected error outside the suite\'s files: psalm.xml:1 ConfigIssue: Unknown attribute', $result->problems[0]['message']);
+        self::assertSame('Unexpected error outside the suite\'s files: psalm.xml:1: ConfigIssue: Unknown attribute', $result->problems[0]['message']);
     }
 
     public function testConflictingWitnessesFail(): void

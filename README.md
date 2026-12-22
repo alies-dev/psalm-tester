@@ -322,9 +322,12 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
 
 - `run [PATH ...]`: a path is a suite directory, its `psalm.xml`, a fixture or a directory inside `fixtures/`. The
   whole suite is always analysed and decides the exit code; a fixture or directory only narrows which fixtures are
-  printed, and failures elsewhere are counted in one line. `--psalm=PATH` picks the Psalm binary (default:
-  `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every fixture. A path that selects no
-  fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
+  printed, and failures elsewhere are counted in one line. Failures read `path:line: ...`, relative to the working
+  directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
+  class in `vendor/`, say) fail the suite and are summed up in one line per issue type and place (a Composer package
+  `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. `--psalm=PATH`
+  picks the Psalm binary (default: `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every
+  fixture and every issue, with its message. A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
   edited, added or removed meanwhile leaves the suite unchecked.
 - `bless FIXTURE ...`: fills `assertType('?', $x)` with the type Psalm saw and `// error: ?` with the one issue on
   that line no other marker takes, prints the diff, writes the files and reruns the suite. It writes nothing when
