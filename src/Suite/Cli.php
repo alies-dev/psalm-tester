@@ -202,7 +202,7 @@ final readonly class Cli
      * @param array<string, string> $sources
      * @return list<string>
      */
-    private function drift(Suite $suite, array $sources): array
+    public function drift(Suite $suite, array $sources): array
     {
         try {
             $now = Suite::load($suite->directory);

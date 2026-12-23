@@ -136,7 +136,7 @@ final readonly class Migrate
             }
 
             $converted = \array_filter(\array_intersect_key($group['fixtures'], $written), static fn(array $fixture): bool => $fixture['converted'] !== null);
-            $removed = $this->verifyConversions($dir, $converted, $written, $psalm, $skipped);
+            $removed = $this->verifyConversions($dir, $converted, \array_intersect_key($group['fixtures'], $written), $psalm, $skipped);
             $convertedCount += \count(\array_diff_key($converted, $removed));
             $deleted = \count($removed);
 
@@ -368,10 +368,13 @@ final readonly class Migrate
      * fixtures go and the rest runs again, unconverted. A baseline left unchecked converts nothing.
      *
      * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
-     * @param array<string, true> $written every fixture migrate wrote into this suite
+     * A fixture whose bytes are no longer the ones migrate wrote is neither replaced nor removed: it
+     * is left as it is and not counted.
+     *
+     * @param array<string, Fixture> $written every fixture migrate wrote into this suite
      * @param array<string, list<string>> $skipped
      * @param-out array<string, list<string>> $skipped
-     * @return array<string, true> the fixtures removed again
+     * @return array<string, true> the fixtures removed again or left as they are
      */
     private function verifyConversions(string $dir, array $converted, array $written, string $psalm, array &$skipped): array
     {
@@ -381,10 +384,17 @@ final readonly class Migrate
 
         $path = static fn(string $relative): string => $dir . '/fixtures/' . \substr($relative, 0, -5) . '.php';
         $removed = [];
+        // the bytes migrate last wrote to each fixture
+        $expected = \array_map(static fn(array $fixture): string => $fixture['code'], $written);
         /** @param array<string, mixed> $fixtures */
-        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped): void {
+        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped, &$expected): void {
             foreach (\array_keys($fixtures) as $relative) {
-                self::remove($path($relative), $dir);
+                if (@\file_get_contents($path($relative)) !== ($expected[$relative] ?? null)) {
+                    $reason = 'the fixture changed after migrate wrote it, so it is left as it is and not counted';
+                } else {
+                    self::remove($path($relative), $dir);
+                }
+
                 $removed[$relative] = true;
                 $skipped[$reason][] = $relative;
             }
@@ -411,9 +421,15 @@ final readonly class Migrate
             }
 
             foreach ($converted as $relative => $fixture) {
+                if (@\file_get_contents($path($relative)) !== $expected[$relative]) {
+                    throw new \RuntimeException(\sprintf('fixtures/%s.php changed after migrate wrote it', \substr($relative, 0, -5)));
+                }
+
                 if (@\file_put_contents($path($relative), (string) $fixture['converted']) !== \strlen((string) $fixture['converted'])) {
                     throw new \RuntimeException('a converted fixture could not be written');
                 }
+
+                $expected[$relative] = (string) $fixture['converted'];
             }
 
             $kept = $written;
@@ -475,8 +491,15 @@ final readonly class Migrate
     {
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
+        $evidence = (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1)[0];
+        // the same check as run: a run is about the bytes it read, so no verdict comes from a changed suite
+        $drift = (new Cli($this->cwd, $this->out, $this->out))->drift($suite, $sources);
 
-        return (new Verifier($this->cwd))->verify($suite, (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1)[0], $sources, []);
+        if ($drift !== []) {
+            throw new \RuntimeException(\implode('; ', $drift) . ' while Psalm analysed the suite');
+        }
+
+        return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, []);
     }
 
     /**
