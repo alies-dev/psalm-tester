@@ -246,8 +246,11 @@ to PHPUnit. `Phpt::fromFile()` loads a fixture.
 `vendor/bin/psalm-tester` checks a Psalm plugin against suites of plain PHP fixtures, on Psalm 6.10 and 7. Psalm
 analyses each suite once, in place and as a project, with a polyfill plugin that reports which files it analysed and
 what each `assertType()` saw. Nothing passes without that report. The polyfill is a `<pluginClass>` in a copy of the
-suite's psalm.xml written beside it for the run (`.psalm-tester-*.xml`, removed afterwards), so Psalm autoloads it like
-any plugin: psalm-tester must be installed in the project the Psalm binary analyses, or the suite is unchecked.
+suite's psalm.xml (its XIncludes expanded) written for the run beside the file psalm.xml resolves to
+(`.psalm-tester-*.xml`, removed afterwards), so Psalm autoloads it like any plugin: psalm-tester must be installed in
+the project the Psalm binary analyses, or the suite is unchecked. What Psalm reports about the copy is shown at the
+line of psalm.xml it came from. An interrupt (Ctrl-C, SIGTERM) removes the copy when PHP has `ext-pcntl`; without it
+an interrupted run can leave one behind, so add `.psalm-tester-*.xml` to your `.gitignore`.
 
 ### Layout
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Tests\Suite;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 
 final class RunTest extends SuiteTestCase
 {
@@ -103,6 +104,12 @@ final class RunTest extends SuiteTestCase
             ['fixtures/Broken.php' => "<?php\n\nuse Foo\\Clash;\n\nfinal class Clash {}\n"],
             255,
             'Broken.php: Psalm could not parse this file',
+        ];
+
+        yield 'the polyfill under another name as the only plugin' => [
+            ['psalm.xml' => \str_replace('AliesDev\PsalmTester\Tests\Fixtures\ExamplePlugin\Plugin', 'AliesDev\PsalmTester\Tests\Fixtures\PolyfillAlias', self::config())],
+            255,
+            'Plugin AliesDev\PsalmTester\Tests\Fixtures\PolyfillAlias is listed in psalm.xml but Psalm did not register it.',
         ];
 
         yield 'an included fixture outside projectFiles' => [
@@ -320,6 +327,102 @@ final class RunTest extends SuiteTestCase
         [, $out] = self::cli(['run', $suite]);
 
         self::assertStringContainsString("  PASS       fixtures/Render.php\n", $out);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>}>
+     */
+    public static function pluginSections(): iterable
+    {
+        $included = "<plugins xmlns=\"https://getpsalm.org/schema/config\">\n        <pluginClass class=\"AliesDev\\PsalmTester\\Tests\\Fixtures\\ExamplePlugin\\Plugin\"/>\n    </plugins>\n";
+
+        yield 'plugins in an included file' => [[
+            'psalm.xml' => (string) \preg_replace('#<plugins>.*?</plugins>#s', '<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="plugins.xml"/>', self::config()),
+            'plugins.xml' => $included,
+        ]];
+
+        yield 'two plugins sections, Psalm reads the first' => [[
+            'psalm.xml' => \str_replace('</plugins>', '</plugins><plugins></plugins>', self::config()),
+        ]];
+    }
+
+    /**
+     * @param array<string, string> $files
+     */
+    #[DataProvider('pluginSections')]
+    public function testThePolyfillJoinsThePluginsSectionPsalmReads(array $files): void
+    {
+        [$exitCode, $out] = self::cli(['run', $this->exampleCopy($files)]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Fixtures: 3 passed, 0 failed, 0 unchecked.", $out);
+    }
+
+    public function testAnIncludeThatDoesNotExpandLeavesTheSuiteUnchecked(): void
+    {
+        $suite = $this->exampleCopy(['psalm.xml' => (string) \preg_replace('#<plugins>.*?</plugins>#s', '<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="missing.xml"/>', self::config())]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('The XIncludes of psalm.xml do not expand', $out);
+    }
+
+    public function testASymlinkedConfigReadsPathsFromWhereItLives(): void
+    {
+        $suite = $this->exampleCopy([], 'suite');
+        $dir = \dirname($suite);
+        \mkdir($dir . '/config/stubs', 0777, true);
+        \file_put_contents($dir . '/config/stubs/shared.phpstub', "<?php\n\nfunction shared_stub(): int\n{\n    return 1;\n}\n");
+        // paths relative to config/, as Psalm reads them through the link
+        \file_put_contents($dir . '/config/shared.xml', \str_replace(
+            ['<directory name="fixtures"/>', '<directory name="support"/>', '</projectFiles>'],
+            ['<directory name="../suite/fixtures"/>', '<directory name="../suite/support"/>', '</projectFiles><stubs><file name="stubs/shared.phpstub"/></stubs>'],
+            self::config(),
+        ));
+        \unlink($suite . '/psalm.xml');
+        \symlink($dir . '/config/shared.xml', $suite . '/psalm.xml');
+        \file_put_contents($suite . '/fixtures/Shared.php', "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', shared_stub());\n");
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Shared.php\n", $out);
+        self::assertSame([], \glob($dir . '/config/.psalm-tester-*.xml'));
+    }
+
+    public function testWhatPsalmSaysAboutTheConfigPointsAtPsalmXml(): void
+    {
+        // Psalm 7.45 reports <disableExtensions> as deprecated with a ConfigIssue at its line
+        $suite = $this->exampleCopy(['psalm.xml' => \str_replace('    <projectFiles>', "    <disableExtensions><extension name=\"random\"/></disableExtensions>\n    <projectFiles>", self::config())]);
+        $line = \count(\explode("\n", \strstr((string) \file_get_contents($suite . '/psalm.xml'), '<disableExtensions>', true)));
+
+        [, $out] = self::cli(['run', '--format=json', $suite]);
+
+        self::assertStringNotContainsString('.psalm-tester-', $out);
+
+        if (\str_contains($out, 'ConfigIssue')) {
+            self::assertStringContainsString(\sprintf('psalm.xml:%d', $line), \str_replace('\\/', '/', $out));
+        }
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    public function testAnInterruptedRunLeavesNoCopyOfTheConfig(): void
+    {
+        $suite = $this->exampleCopy();
+        $pipes = [];
+        $process = \proc_open([\PHP_BINARY, self::ROOT . '/bin/psalm-tester', 'run', self::TAMPERING_PSALM, $suite], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, self::ROOT, ['TAMPER' => 'sleep'] + \getenv());
+        self::assertIsResource($process);
+
+        for ($wait = 0; $wait < 200 && \glob($suite . '/.psalm-tester-*.xml') === []; ++$wait) {
+            \usleep(50_000);
+        }
+
+        self::assertNotSame([], \glob($suite . '/.psalm-tester-*.xml'), 'the run never wrote its copy');
+        \proc_terminate($process, \SIGINT);
+
+        self::assertSame(130, \proc_close($process));
+        self::assertSame([], \glob($suite . '/.psalm-tester-*.xml'));
     }
 
     public function testAFixtureIncludedByAnotherIsCheckedOnItsOwn(): void

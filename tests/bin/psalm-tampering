@@ -6,6 +6,7 @@ declare(strict_types=1);
 // Runs the project's real Psalm after or before tampering with what psalm-tester relies on, per TAMPER:
 //   no-polyfill   drops the polyfill's <pluginClass> from the config copy, so no receipt is written
 //   unloadable    names a polyfill entry point Psalm cannot autoload, as a project without this psalm-tester
+//   sleep         waits a minute before running Psalm, long enough to be interrupted
 //   nonce         changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
 //   schema        the receipt claims another schema version
 //   no-witnesses  the receipt lacks its witnesses
@@ -25,6 +26,8 @@ if ($tamper === 'no-polyfill') {
 } elseif ($tamper === 'unloadable') {
     $config = (string) ($args[(int) \array_search('-c', $args, true) + 1] ?? '');
     \file_put_contents($config, \str_replace('Polyfill\\EntryPoint"', 'Polyfill\\EntryPointElsewhere"', (string) \file_get_contents($config)));
+} elseif ($tamper === 'sleep') {
+    \sleep(60);
 } elseif ($tamper === 'nonce') {
     $env['PSALM_TESTER_NONCE'] = 'another-invocation';
 }
