@@ -14,6 +14,7 @@ final readonly class SuiteResult
      * @param list<array{verdict: Verdict, message: string, issue?: ReportedIssue}> $problems suite-level: config, run
      *     and errors outside the suite's files (with the issue)
      * @param list<ReportedIssue> $notes infos outside the suite's files
+     * @param list<string> $notChecked what a scoped run leaves to the whole suite: it neither passes nor fails
      */
     public function __construct(
         public Suite $suite,
@@ -21,6 +22,7 @@ final readonly class SuiteResult
         public array $files,
         public array $problems,
         public array $notes,
+        public array $notChecked = [],
     ) {}
 
     public function verdict(): Verdict

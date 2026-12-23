@@ -14,12 +14,15 @@ final readonly class Cli
 {
     private const USAGE = <<<'TXT'
         Usage:
-          psalm-tester run [--psalm=PATH] [--format=text|json] [PATH ...]
+          psalm-tester run [--psalm=PATH] [--format=text|json] [--jobs=N] [--whole-suite] [PATH ...]
           psalm-tester bless [--psalm=PATH] [--local] FIXTURE ...
           psalm-tester migrate [--config=PSALM_XML] PHPT_DIR SUITE_DIR
 
-        run      Analyses each suite (default: tests/psalm/*/psalm.xml) once. A fixture or a directory
-                 inside fixtures/ narrows the display, never the analysis or the exit code.
+        run      Analyses each suite (default: tests/psalm/*/psalm.xml) once, --jobs suites at a time
+                 (default: the number of CPU cores). A fixture or a directory inside fixtures/ is a
+                 scoped run: Psalm analyses only the selected fixtures and support/, and what needs the
+                 whole suite is not checked. --whole-suite analyses the whole suite and only narrows the
+                 display.
         bless    Fills assertType('?', ...) and `// error: ?` placeholders from a complete run, then reruns.
                  Refuses in CI; where only CI is set (an agent harness), --local says the run is local.
         migrate  Converts 0.4 .phpt fixtures into suite fixtures. --config: the psalm.xml the tests ran
@@ -55,10 +58,10 @@ final readonly class Cli
         $operands = [];
 
         foreach ($args as $arg) {
-            if (\preg_match('/^--(psalm|format|config)=(.+)$/', $arg, $match) === 1) {
+            if (\preg_match('/^--(psalm|format|config|jobs)=(.+)$/', $arg, $match) === 1) {
                 $options[$match[1]] = $match[2];
-            } elseif ($arg === '--local') {
-                $options['local'] = '';
+            } elseif ($arg === '--local' || $arg === '--whole-suite') {
+                $options[\substr($arg, 2)] = '';
             } elseif ($arg === '--help' || $arg === '-h') {
                 $operands = ['help'];
 
@@ -71,7 +74,7 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
-        $allowed = $command === null ? [] : ['run' => ['psalm', 'format'], 'bless' => ['psalm', 'local'], 'migrate' => ['config']][$command] ?? [];
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format', 'jobs', 'whole-suite'], 'bless' => ['psalm', 'local'], 'migrate' => ['config']][$command] ?? [];
 
         foreach (\array_keys($options) as $option) {
             if (!\in_array($option, $allowed, true)) {
@@ -96,18 +99,28 @@ final readonly class Cli
 
     /**
      * @param list<array{suite: Suite, display: ?list<string>}> $selection
+     * @param bool $scoped a selection inside fixtures/ is analysed alone (with support/), not only displayed
+     * @param ?positive-int $jobs suites analysed at a time; null: the number of CPU cores
      */
-    public function analyse(string $psalm, array $selection, ?string $jsonCommand = null): Report
+    public function analyse(string $psalm, array $selection, ?string $jsonCommand = null, bool $scoped = false, ?int $jobs = null): Report
     {
-        $producer = new PolyfillProducer($psalm, $this->cwd);
         $verifier = new Verifier($this->cwd);
-        $runs = [];
+        $suites = [];
+        $displays = [];
+        $sources = [];
 
         foreach ($selection as $item) {
-            $suite = $item['suite'];
-            $sources = $suite->snapshot();
-            $evidence = $producer->produce($suite);
-            $runs[] = ['result' => $verifier->verify($suite, $evidence, $sources, $this->drift($suite, $sources)), 'display' => $item['display']];
+            $suite = $scoped && $item['display'] !== null ? $item['suite']->scoped($item['display']) : $item['suite'];
+            $suites[] = $suite;
+            $displays[] = $suite->scope === null ? $item['display'] : null;
+            $sources[] = $suite->snapshot();
+        }
+
+        $evidence = (new PolyfillProducer($psalm, $this->cwd))->produceAll($suites, $jobs ?? self::cpus());
+        $runs = [];
+
+        foreach ($suites as $i => $suite) {
+            $runs[] = ['result' => $verifier->verify($suite, $evidence[$i], $sources[$i], $this->drift($suite, $sources[$i])), 'display' => $displays[$i]];
         }
 
         return new Report($verifier, $runs, $jsonCommand);
@@ -170,7 +183,8 @@ final readonly class Cli
     private function drift(Suite $suite, array $sources): array
     {
         try {
-            $now = Suite::load($suite->directory)->snapshot();
+            $now = Suite::load($suite->directory);
+            $now = ($suite->scope === null ? $now : $now->scoped($suite->scope['paths']))->snapshot();
         } catch (\RuntimeException|\InvalidArgumentException $e) {
             return [$e->getMessage()];
         }
@@ -215,9 +229,16 @@ final readonly class Cli
             return $this->usageError(\sprintf('Unknown format %s: use text or json.', $format));
         }
 
-        $command = [$this->program, 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$paths];
+        $jobs = $options['jobs'] ?? null;
+
+        if ($jobs !== null && (\preg_match('/^[1-9]\d*$/', $jobs) !== 1)) {
+            return $this->usageError(\sprintf('--jobs takes a whole number of suites from 1 up, not %s.', $jobs));
+        }
+
+        $wholeSuite = isset($options['whole-suite']);
+        $command = [$this->program, 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$wholeSuite ? ['--whole-suite'] : [], ...$paths];
         $quoted = \array_map(static fn(string $word): string => \preg_match('~^[\w./=:@%+,-]+$~', $word) === 1 ? $word : \escapeshellarg($word), $command);
-        $report = $this->analyse($this->psalm($options), $this->select($paths), \implode(' ', $quoted));
+        $report = $this->analyse($this->psalm($options), $this->select($paths), \implode(' ', $quoted), !$wholeSuite, $jobs === null ? null : \max(1, (int) $jobs));
         \fwrite($this->out, $format === 'json' ? $report->json() : $report->text());
 
         return $report->exitCode();
@@ -236,6 +257,29 @@ final readonly class Cli
         }
 
         return $psalm;
+    }
+
+    /**
+     * The number of CPU cores: NUMBER_OF_PROCESSORS on Windows, getconf on Linux and macOS, sysctl on BSDs.
+     *
+     * @return positive-int
+     */
+    private static function cpus(): int
+    {
+        $count = \getenv('NUMBER_OF_PROCESSORS');
+
+        if (\PHP_OS_FAMILY !== 'Windows') {
+            foreach (['getconf _NPROCESSORS_ONLN', 'sysctl -n hw.ncpu'] as $command) {
+                /** @psalm-suppress ForbiddenCode a read-only query of the core count */
+                $count = \trim((string) @\shell_exec($command . ' 2>/dev/null'));
+
+                if (\preg_match('/^[1-9]\d*$/', $count) === 1) {
+                    break;
+                }
+            }
+        }
+
+        return \is_string($count) && \preg_match('/^[1-9]\d*$/', $count) === 1 ? \max(1, (int) $count) : 1;
     }
 
     private function help(): int

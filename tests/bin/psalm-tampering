@@ -7,7 +7,7 @@ declare(strict_types=1);
 //   no-polyfill   drops the polyfill's <pluginClass> from the config copy, so no receipt is written
 //   unloadable    names a polyfill entry point Psalm cannot autoload, as a project without this psalm-tester
 //   restart       acts like Psalm restarting itself: ignores SIGINT and waits for a worker it starts, which
-//                 writes its pid to WORKER_PID and sleeps a minute, long enough to be interrupted
+//                 adds its pid as a line to WORKER_PID and sleeps a minute, long enough to be interrupted
 //   nonce         changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
 //   schema        the receipt claims another schema version
 //   no-witnesses  the receipt lacks its witnesses
@@ -32,7 +32,7 @@ if ($tamper === 'no-polyfill') {
         \pcntl_signal(\SIGINT, \SIG_IGN);
     }
 
-    $worker = \proc_open([\PHP_BINARY, '-r', 'file_put_contents((string) getenv("WORKER_PID"), (string) getmypid()); sleep(60);'], [], $pipes);
+    $worker = \proc_open([\PHP_BINARY, '-r', 'file_put_contents((string) getenv("WORKER_PID"), getmypid() . "\\n", FILE_APPEND | LOCK_EX); sleep(60);'], [], $pipes);
     exit(\is_resource($worker) ? \proc_close($worker) : 1);
 } elseif ($tamper === 'nonce') {
     $env['PSALM_TESTER_NONCE'] = 'another-invocation';

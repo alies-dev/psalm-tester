@@ -20,6 +20,9 @@ final readonly class Suite
      * @param list<string> $support real paths, sorted
      * @param bool $handlesCarrier psalm.xml has an issue handler for the polyfill's PsalmTesterWitness
      * @param bool $reportsInfo false when psalm.xml sets reportInfo to anything but true
+     * @param ?array{paths: list<string>, total: int} $scope a scoped run: the selected fixtures and
+     *     directories inside fixtures/ ($fixtures holds what they select), and how many fixtures the
+     *     suite has; null for the whole suite
      */
     private function __construct(
         public string $directory,
@@ -29,6 +32,7 @@ final readonly class Suite
         public array $support,
         public bool $handlesCarrier,
         public bool $reportsInfo,
+        public ?array $scope = null,
     ) {}
 
     /**
@@ -78,6 +82,27 @@ final readonly class Suite
                 throw new \InvalidArgumentException(\sprintf('%s is not inside a suite (a directory with psalm.xml and fixtures/).', $path));
             }
         }
+    }
+
+    /**
+     * The suite narrowed to the fixtures $paths select (real paths of fixtures or directories inside
+     * fixtures/): Psalm analyses them and support/ only.
+     *
+     * @param list<string> $paths
+     */
+    public function scoped(array $paths): self
+    {
+        $selected = \array_values(\array_filter($this->fixtures, static function (string $fixture) use ($paths): bool {
+            foreach ($paths as $path) {
+                if ($fixture === $path || \str_starts_with($fixture, $path . \DIRECTORY_SEPARATOR)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }));
+
+        return new self($this->directory, $this->config, $this->pluginClasses, $selected, $this->support, $this->handlesCarrier, $this->reportsInfo, ['paths' => $paths, 'total' => \count($this->fixtures)]);
     }
 
     /**
