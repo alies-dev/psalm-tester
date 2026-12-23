@@ -21,7 +21,8 @@ New in 1.0: suites of plain PHP fixtures checked by `vendor/bin/psalm-tester`, s
 composer require --dev alies-dev/psalm-tester
 ```
 
-Requires PHP 8.2+ and PHPUnit 11, 12 or 13; installs Psalm 6.10+ or 7.
+Requires PHP 8.2+ with `ext-dom`, `ext-libxml`, `ext-simplexml` and `ext-tokenizer`, and PHPUnit 11, 12 or 13;
+installs Psalm 6.10+ or 7. `ext-pcntl` is suggested: with it an interrupted suite run removes its files.
 
 A fixture, `tests/Psalm/phpt/array_values.phpt`:
 
@@ -243,7 +244,8 @@ to PHPUnit. `Phpt::fromFile()` loads a fixture.
 
 ## 1.0 suites
 
-`vendor/bin/psalm-tester` checks a Psalm plugin against suites of plain PHP fixtures, on Psalm 6.10 and 7. Psalm
+`vendor/bin/psalm-tester` checks a Psalm plugin against suites of plain PHP fixtures, on Psalm 6.10 and 7 (suites are
+not supported on Windows yet). Psalm
 analyses each suite once, in place and as a project, with a polyfill plugin that reports which files it analysed and
 what each `assertType()` saw. Nothing passes without that report. The polyfill is a `<pluginClass>` in a copy of the
 suite's psalm.xml (its XIncludes expanded) written for the run beside the file psalm.xml resolves to

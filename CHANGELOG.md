@@ -12,15 +12,24 @@ All notable changes to this project are documented here. The format follows
   analysed in place by one Psalm process per suite, with `// error:` markers and `Psalm\Testing\assertType()`.
   Exit code 0 when everything passes, 2 for a mismatch, 255 when anything was not checked. See
   [1.0 suites](README.md#10-suites).
-- A polyfill Psalm plugin, loaded with `--plugin`, that reports the analysed files, the registered plugins and what
-  each `assertType()` saw, on Psalm 6.10 and 7.
+- A polyfill Psalm plugin that reports the analysed files, the registered plugins and what each `assertType()` saw,
+  on Psalm 6.10 and 7. Each run writes a copy of the suite's `psalm.xml` beside it (`.psalm-tester-*.xml`, removed
+  afterwards) that lists the polyfill as a `<pluginClass>`, so Psalm autoloads it like any plugin: psalm-tester must
+  be installed in the project the Psalm binary analyses.
+- `run --jobs=N` runs N suites at a time (default: the CPU cores), each Psalm process with its own cache and
+  temporary directory; the output is the same for any N.
+- `run <fixture or directory inside fixtures/>` is a scoped run: Psalm analyses only those fixtures and `support/`,
+  and what needs the whole suite (unused code, `ClassMustBeFinal`, issues elsewhere, policies such as
+  `minTypeCoverage`) is listed as not checked. `--whole-suite` analyses the whole suite and narrows only the display.
+- `--format=json` has a `version`, every issue with what became of it, and structured reasons.
 - `run` sums up errors outside the suite's files in one line per issue type and place (Composer package or top-level
   directory), at most ten; `--format=json` keeps every issue. Failures read `path:line: ...`.
 - `bless` refuses under a known CI provider; where only `CI` is set (agent harnesses set it), `bless --local` runs.
 
 ### Changed
 
-- `ext-dom` and `ext-tokenizer` are now required. The `.phpt` API of 0.4 is unchanged.
+- `ext-dom`, `ext-libxml`, `ext-simplexml` and `ext-tokenizer` are now required; `ext-pcntl` is suggested (an
+  interrupted run removes its files). The `.phpt` API of 0.4 is unchanged. Suites are not supported on Windows yet.
 
 ## [0.4.0] (2026-09-30)
 
