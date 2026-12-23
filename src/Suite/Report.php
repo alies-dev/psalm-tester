@@ -150,7 +150,9 @@ final readonly class Report
             }
 
             $out .= $this->outside($outside, '  FAIL       suite: ', 'error');
-            $out .= $this->outside($verbose ? $result->notes : [], '  note       ', 'info');
+            foreach ($verbose ? $result->notes : [] as $note) {
+                $out .= "  note       Info outside the suite's files: " . (string) \preg_replace('/[ \t]*(?:\r\n|\r|\n)[ \t]*/', ' ', $this->verifier->describe($note)) . "\n";
+            }
 
             if ($infos !== []) {
                 // the most frequent first, then by name (arsort keeps the order of equal counts)
@@ -170,7 +172,7 @@ final readonly class Report
                 );
             }
 
-            if (\count($outside) + ($verbose ? \count($result->notes) : 0) > 1) {
+            if (\count($outside) > 1) {
                 $out .= $this->jsonCommand === null
                     ? "             Every issue with its message: run psalm-tester run with the same suites and --format=json\n"
                     : '             Every issue with its message: ' . $this->jsonCommand . "\n";
