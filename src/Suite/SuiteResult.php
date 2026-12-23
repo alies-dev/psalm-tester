@@ -15,6 +15,8 @@ final readonly class SuiteResult
      *     and errors outside the suite's files (with the issue)
      * @param list<ReportedIssue> $notes infos outside the suite's files
      * @param list<string> $notChecked what a scoped run leaves to the whole suite: it neither passes nor fails
+     * @param list<array{issue: ReportedIssue, match: 'marker'|'unexpected'|'outside'|'not_checked'}> $issues every
+     *     issue Psalm reported and what became of it
      */
     public function __construct(
         public Suite $suite,
@@ -23,6 +25,7 @@ final readonly class SuiteResult
         public array $problems,
         public array $notes,
         public array $notChecked = [],
+        public array $issues = [],
     ) {}
 
     public function verdict(): Verdict

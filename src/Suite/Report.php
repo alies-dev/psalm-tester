@@ -15,6 +15,9 @@ namespace AliesDev\PsalmTester\Suite;
  */
 final readonly class Report
 {
+    /** The shape of the JSON report (README, "JSON report"); a change that breaks a reader raises it. */
+    public const JSON_VERSION = 1;
+
     /** The (issue type, place) groups of issues outside the suite's files printed per suite and kind. */
     private const GROUPS = 10;
 
@@ -166,6 +169,7 @@ final readonly class Report
                     'displayed' => $file->support || self::displayed($file->file, $run['display']),
                     'reasons' => [...$file->unchecked, ...$file->failures],
                     'notes' => $file->notes,
+                    'details' => \array_map(fn(array $detail): array => ['file' => $this->verifier->relative($file->file)] + $detail, $file->details),
                 ];
             }
 
@@ -177,12 +181,21 @@ final readonly class Report
                 'scope' => $result->suite->scope === null ? null : ['fixtures' => \count($result->suite->fixtures), 'total' => $result->suite->scope['total']],
                 'problems' => \array_map(static fn(array $problem): array => ['verdict' => $problem['verdict']->value, 'message' => $problem['message']], $result->problems),
                 'not_checked' => $result->notChecked,
+                'issues' => \array_map(fn(array $entry): array => [
+                    'file' => $this->verifier->relative($entry['issue']->file),
+                    'line' => $entry['issue']->line,
+                    'column' => $entry['issue']->column,
+                    'severity' => $entry['issue']->isError ? 'error' : 'info',
+                    'type' => $entry['issue']->type,
+                    'message' => $entry['issue']->message,
+                    'match' => $entry['match'],
+                ], $result->issues),
                 'notes' => \array_map(fn(ReportedIssue $issue): string => 'Info outside the suite\'s files: ' . $this->verifier->describe($issue), $result->notes),
                 'files' => $files,
             ];
         }
 
-        return \json_encode(['exit' => $this->exitCode(), 'suites' => $suites], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR | \JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+        return \json_encode(['version' => self::JSON_VERSION, 'exit' => $this->exitCode(), 'suites' => $suites], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_THROW_ON_ERROR | \JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
     }
 
     /**

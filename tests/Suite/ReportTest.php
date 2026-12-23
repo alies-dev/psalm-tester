@@ -31,6 +31,38 @@ final class ReportTest extends SuiteTestCase
         self::assertStringContainsString('first line\n  second line\r\n  third line', $report->json());
     }
 
+    public function testTheJsonReportListsEveryIssueAndStructuredReasons(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/fixtures');
+        \file_put_contents($dir . '/psalm.xml', '<psalm><plugins><pluginClass class="Example\Plugin"/></plugins></psalm>');
+        \file_put_contents($dir . '/fixtures/A.php', "<?php\nfoo(); // error: UndefinedFunction\n\\Psalm\\Testing\\assertType('int', \$x);\nbar();\n");
+        $suite = Suite::load($dir);
+        $file = $suite->fixtures[0];
+        $verifier = new Verifier($dir);
+        $evidence = new Evidence(null, [
+            new ReportedIssue($file, 2, 1, 'UndefinedFunction', 'Function foo does not exist', true),
+            new ReportedIssue($file, 4, 1, 'UndefinedFunction', 'Function bar does not exist', true),
+            new ReportedIssue($dir . '/lib/B.php', 3, 5, 'MixedAssignment', 'Unable to determine the type', false),
+        ], '', ['Example\Plugin'], [$file => true], [$file => [\strpos((string) \file_get_contents($file), '\\Psalm') => [
+            ['expected' => 'int', 'actual' => 'string', 'verdict' => 'different', 'reason' => null, 'bless' => 'string', 'line' => 3],
+        ]]]);
+        $report = new Report($verifier, [['result' => $verifier->verify($suite, $evidence, $suite->snapshot(), []), 'display' => null]]);
+        /** @var array{version: int, suites: list<array{issues: list<array<string, mixed>>, files: list<array{details: list<array<string, mixed>>}>}>} $json */
+        $json = \json_decode($report->json(), true, flags: \JSON_THROW_ON_ERROR);
+
+        self::assertSame(Report::JSON_VERSION, $json['version']);
+        self::assertSame([
+            ['file' => 'fixtures/A.php', 'line' => 2, 'column' => 1, 'severity' => 'error', 'type' => 'UndefinedFunction', 'message' => 'Function foo does not exist', 'match' => 'marker'],
+            ['file' => 'fixtures/A.php', 'line' => 4, 'column' => 1, 'severity' => 'error', 'type' => 'UndefinedFunction', 'message' => 'Function bar does not exist', 'match' => 'unexpected'],
+            ['file' => 'lib/B.php', 'line' => 3, 'column' => 5, 'severity' => 'info', 'type' => 'MixedAssignment', 'message' => 'Unable to determine the type', 'match' => 'outside'],
+        ], $json['suites'][0]['issues']);
+        self::assertSame([
+            ['file' => 'fixtures/A.php', 'kind' => 'assert_type', 'line' => 3, 'message' => 'fixtures/A.php:3: assertType(): expected int, actual string.', 'verdict' => 'different', 'expected' => 'int', 'actual' => 'string'],
+            ['file' => 'fixtures/A.php', 'kind' => 'unexpected_issue', 'line' => 4, 'message' => 'fixtures/A.php:4: unexpected UndefinedFunction: Function bar does not exist', 'column' => 1, 'type' => 'UndefinedFunction', 'issue_message' => 'Function bar does not exist'],
+        ], $json['suites'][0]['files'][0]['details']);
+    }
+
     public function testNativeBackslashPathsGroupByPackageAndDirectory(): void
     {
         $verifier = new Verifier('C:\repo', '\\');
