@@ -204,26 +204,48 @@ final readonly class Migrate
 
         $markers = [];
 
-        foreach (\explode("\n", $expectation) as $line) {
-            if (\trim($line) === '') {
-                continue;
-            }
-
-            if (\preg_match('/^(\w+) on line (\d+|%d): (.*)$/', $line, $match) !== 1) {
-                throw new \DomainException('expected output that is not an issue line');
-            }
-
-            if ($match[2] === '%d') {
+        foreach (self::issueLines($expectation) as [$type, $line, $message]) {
+            if ($line === '%d') {
                 throw new \DomainException('an issue line given as a format specifier');
             }
 
-            $text = isset($sections['EXPECT']) ? SourceIndex::markerText($match[3]) : self::longestLiteral($match[3]);
-            $markers[(int) $match[2] - $firstLine + 1][] = [$match[1], $text === '' ? null : $text];
+            $text = isset($sections['EXPECT']) ? SourceIndex::markerText($message) : self::longestLiteral($message);
+            $markers[(int) $line - $firstLine + 1][] = [$type, $text === '' ? null : $text];
         }
 
         [$key, $config] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
 
         return [$key, $config, self::placeMarkers($code . "\n", $markers)];
+    }
+
+    /**
+     * The issues of an expectation as 0.4 printed them: `Type on line N: message`, where a message
+     * Psalm reports over several lines continues on the lines after it, up to the next issue.
+     *
+     * @return list<array{string, string, string}> type, line (digits or %d) and message, its lines joined by "\n"
+     * @throws \DomainException
+     */
+    private static function issueLines(string $expectation): array
+    {
+        $issues = [];
+        /** @var ?array{string, string, string} $last */
+        $last = null;
+
+        foreach (\explode("\n", \rtrim($expectation)) as $line) {
+            if (\preg_match('/^(\w+) on line (\d+|%d): (.*)$/', $line, $match) === 1) {
+                if ($last !== null) {
+                    $issues[] = $last;
+                }
+
+                $last = [$match[1], $match[2], $match[3]];
+            } elseif ($last !== null && \trim($line) !== '') {
+                $last[2] .= "\n" . $line;
+            } elseif (\trim($line) !== '') {
+                throw new \DomainException('expected output that is not an issue line');
+            }
+        }
+
+        return $last === null ? $issues : [...$issues, $last];
     }
 
     /**

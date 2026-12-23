@@ -88,6 +88,27 @@ final class MigrateTest extends SuiteTestCase
         yield 'a/../suite' => ['new/a/../suite'];
     }
 
+    public function testAnIssueWhoseMessageSpansLinesGetsItsLongestLineAsMarkerText(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \mkdir($dir . '/suite/support', 0777, true);
+        \copy(self::EXAMPLE . '/support/functions.php', $dir . '/suite/support/functions.php');
+        \file_put_contents($dir . '/phpt/Lines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden_lines();\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden_lines() must not be called\n  not even once\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Suites/example/psalm.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertSame(
+            "<?php\n\$_ = example_forbidden_lines(); // error: ExampleForbiddenCall \"example_forbidden_lines() must not be called\"\n\$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n",
+            \file_get_contents($dir . '/suite/fixtures/Lines.php'),
+        );
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
     public function testTheSchemaLocationIsRebasedOntoTheSuite(): void
     {
         $dir = $this->scratchDir();
