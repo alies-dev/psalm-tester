@@ -33,6 +33,7 @@
     "require": {
         "php": "^8.2",
         "ext-dom": "*",
+        "ext-libxml": "*",
         "ext-simplexml": "*",
         "ext-tokenizer": "*",
         "composer-runtime-api": "^2",
@@ -46,6 +47,9 @@
         "psalm/plugin-phpunit": "^0.19.5 || ^0.20.0",
         "rector/rector": "^2.3",
         "shipmonk/composer-dependency-analyser": "^1.8"
+    },
+    "suggest": {
+        "ext-pcntl": "Removes the generated copy of psalm.xml when a suite run is interrupted"
     },
     "autoload": {
         "psr-4": {

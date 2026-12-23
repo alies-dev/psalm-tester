@@ -127,7 +127,8 @@ final readonly class Suite
             return [[], false, true];
         }
 
-        $dom->xinclude();
+        // an include that does not expand leaves the run unchecked (ConfigCopy)
+        @$dom->xinclude();
         $classes = [];
         $handlesCarrier = false;
         $root = $dom->documentElement;
