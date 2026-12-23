@@ -232,6 +232,8 @@ final class RunTest extends SuiteTestCase
     {
         yield 'no receipt' => ['no-polyfill', [], 255, 'Psalm wrote no receipt'];
 
+        yield 'a polyfill Psalm cannot autoload' => ['unloadable', [], 255, 'Psalm could not load the polyfill plugin AliesDev\PsalmTester\Polyfill\EntryPoint: install this psalm-tester in the project'];
+
         yield 'a receipt of another invocation' => ['nonce', [], 255, 'The receipt belongs to another invocation.'];
 
         yield 'a receipt of another schema' => ['schema', [], 255, 'The receipt is not one this psalm-tester reads: schema 99'];
@@ -259,6 +261,78 @@ final class RunTest extends SuiteTestCase
 
         self::assertSame($expectedExitCode, $exitCode, $out);
         self::assertStringContainsString($expectedOutput, $out);
+    }
+
+    public function testThePolyfillLeavesPsalmsIssuesAsTheyAre(): void
+    {
+        // A plugin given as a file is scanned with every class it names, Psalm's own source among them,
+        // whose dynamic class_alias() made the class constant flags unknown: a false TaintedHtml here.
+        $render = <<<'PHP'
+            <?php
+
+            final class JsonFlags
+            {
+                public const HEX = \JSON_HEX_TAG | \JSON_HEX_AMP;
+            }
+
+            /** @psalm-taint-source input */
+            function render_input(): string
+            {
+                return '';
+            }
+
+            function render(): void
+            {
+                $v = render_input();
+
+                echo json_encode($v, JsonFlags::HEX);
+            }
+            PHP;
+        $suite = $this->exampleCopy([
+            'psalm.xml' => \str_replace('errorLevel="1"', 'errorLevel="1" runTaintAnalysis="true"', self::config()),
+            'fixtures/Render.php' => $render,
+        ]);
+        $process = \proc_open([\PHP_BINARY, self::ROOT . '/vendor/bin/psalm', '-c', $suite . '/psalm.xml', '--root=' . self::ROOT, '--taint-analysis', '--no-cache', '--threads=1', '--no-progress', '--show-info=true', '--output-format=json'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, self::ROOT);
+        self::assertIsResource($process);
+        $json = (string) \stream_get_contents($pipes[1]);
+        \proc_close($process);
+        /** @var list<array{file_path: string, line_from: int, type: string, severity: string}> $issues */
+        $issues = \json_decode($json, true, flags: \JSON_THROW_ON_ERROR);
+        $markers = [];
+
+        // what plain Psalm reports in Render.php becomes its expectations, one marker line above each
+        foreach ($issues as $issue) {
+            if (\str_ends_with($issue['file_path'], 'fixtures/Render.php')) {
+                self::assertSame('error', $issue['severity']);
+                $markers[$issue['line_from']][] = '// error: ' . $issue['type'];
+            }
+        }
+
+        $expected = '';
+
+        foreach (\explode("\n", $render) as $i => $line) {
+            $expected .= \implode('', \array_map(static fn(string $marker): string => $marker . "\n", $markers[$i + 1] ?? [])) . $line . "\n";
+        }
+
+        \file_put_contents($suite . '/fixtures/Render.php', $expected);
+
+        // Psalm 6 in taint mode reports taints only, so the example plugin's fixtures may fail there
+        [, $out] = self::cli(['run', $suite]);
+
+        self::assertStringContainsString("  PASS       fixtures/Render.php\n", $out);
+    }
+
+    public function testAFixtureIncludedByAnotherIsCheckedOnItsOwn(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Answer.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('42', example_answer());\nrequire_once __DIR__ . '/Included.php';\n",
+            'fixtures/Included.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('42', example_answer());\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertStringContainsString("  PASS       fixtures/Included.php\n", $out);
+        self::assertSame(0, $exitCode, $out);
     }
 
     public function testTheWorstExitCodeOfSeveralSuitesWins(): void
