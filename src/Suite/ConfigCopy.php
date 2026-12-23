@@ -19,6 +19,8 @@ final readonly class ConfigCopy
 {
     private const XINCLUDE = 'http://www.w3.org/2001/XInclude';
     private const XML = 'http://www.w3.org/XML/1998/namespace';
+    // libxml's XML_PARSE_NOBASEFIX, which PHP does not name: no xml:base on included elements
+    private const NO_BASE_FIX = 1 << 18;
 
     /**
      * @param string $source the real path of the suite's psalm.xml
@@ -31,53 +33,68 @@ final readonly class ConfigCopy
     ) {}
 
     /**
+     * A new path for a copy beside the file $config resolves to, or null when it does not exist.
+     */
+    public static function pathBeside(string $config): ?string
+    {
+        $source = \realpath($config);
+
+        return $source === false ? null : \dirname($source) . \DIRECTORY_SEPARATOR . '.psalm-tester-' . \bin2hex(\random_bytes(6)) . '.xml';
+    }
+
+    /**
+     * @param string $path from pathBeside(), written last
      * @param ?\Closure(\DOMElement, \Closure(string): \DOMElement): ?string $edit a further change to
      *        the root, given a factory for elements in its namespace; returns why it cannot be made
      * @return self|string the copy, or why there is none
      */
-    public static function write(string $config, ?\Closure $edit = null): self|string
+    public static function write(string $config, string $path, ?\Closure $edit = null): self|string
     {
         $source = \realpath($config);
-        $dom = new \DOMDocument();
-        $dom->preserveWhiteSpace = true;
-        $internalErrors = \libxml_use_internal_errors(true);
-        \libxml_clear_errors();
 
-        try {
-            $root = $source !== false && $dom->load($source, \LIBXML_NONET) ? $dom->documentElement : null;
-
-            if ($root === null || $source === false) {
-                return 'psalm.xml does not load, so the polyfill plugin cannot be added to it.';
-            }
-
-            // elements with an xml:base of their own, held so that their wrappers keep their ids
-            $based = [];
-
-            foreach ($dom->getElementsByTagName('*') as $element) {
-                if ($element->hasAttributeNS(self::XML, 'base')) {
-                    $based[\spl_object_id($element)] = $element;
-                }
-            }
-
-            if ($dom->getElementsByTagNameNS(self::XINCLUDE, 'include')->length > 0 && ($dom->xinclude(\LIBXML_NONET) === false || \libxml_get_errors() !== [])) {
-                $error = \libxml_get_errors()[0] ?? null;
-
-                return \sprintf('The XIncludes of psalm.xml do not expand%s, so the polyfill plugin cannot be added to it.', $error === null ? '' : ': ' . \trim($error->message));
-            }
-        } finally {
-            \libxml_clear_errors();
-            \libxml_use_internal_errors($internalErrors);
+        if ($source === false) {
+            return 'psalm.xml does not load, so the polyfill plugin cannot be added to it.';
         }
 
-        /** @var array<int, \DOMElement> $added the elements the copy adds, by object id */
-        $added = [];
-        $namespace = $root->namespaceURI;
-        $element = static function (string $name) use ($dom, $namespace, &$added): \DOMElement {
-            $created = $namespace === null ? $dom->createElement($name) : $dom->createElementNS($namespace, $name);
-            $added[\spl_object_id($created)] = $created;
+        // The copy keeps the xml:base attributes the files have; the expansion that tells which file
+        // an element comes from adds its own, so it is a second document.
+        $dom = self::load($source, self::NO_BASE_FIX);
 
-            return $created;
-        };
+        if (\is_string($dom)) {
+            return $dom;
+        }
+
+        $located = self::load($source, 0);
+
+        if (\is_string($located)) {
+            return $located;
+        }
+
+        $root = $dom->documentElement ?? throw new \LogicException('a loaded document has a root');
+        /** @var array<int, array{\DOMElement, string, int}> $origins by object id: the element (so the id stays its own), file, line */
+        $origins = [];
+        /** @var array<int, array{\DOMElement, string}> $files the file of each element of $located, by object id */
+        $files = [];
+        $elements = $dom->getElementsByTagName('*');
+
+        // before any change: an element whose xml:base only the expansion has starts an included file
+        foreach ($located->getElementsByTagName('*') as $index => $node) {
+            $element = $elements->item($index);
+
+            if ($element === null) {
+                continue;
+            }
+
+            $parent = $node->parentNode;
+            $file = $node->hasAttributeNS(self::XML, 'base') && $node->getAttributeNS(self::XML, 'base') !== $element->getAttributeNS(self::XML, 'base')
+                ? self::file($node->baseURI ?? '', $source)
+                : ($parent instanceof \DOMElement ? $files[\spl_object_id($parent)][1] ?? $source : $source);
+            $files[\spl_object_id($node)] = [$node, $file];
+            $origins[\spl_object_id($element)] = [$element, $file, $node->getLineNo()];
+        }
+
+        $namespace = $root->namespaceURI;
+        $create = static fn(string $name): \DOMElement => $namespace === null ? $dom->createElement($name) : $dom->createElementNS($namespace, $name);
         $plugins = null;
 
         foreach ($root->childNodes as $child) {
@@ -89,28 +106,17 @@ final readonly class ConfigCopy
         }
 
         if ($plugins === null) {
-            $plugins = $element('plugins');
+            $plugins = $create('plugins');
             $root->appendChild($plugins);
         }
 
-        $entry = $element('pluginClass');
+        $entry = $create('pluginClass');
         $entry->setAttribute('class', EntryPoint::class);
         $plugins->appendChild($entry);
-        $problem = $edit === null ? null : $edit($root, $element);
+        $problem = $edit === null ? null : $edit($root, $create);
 
         if ($problem !== null) {
             return $problem;
-        }
-
-        $origins = [];
-
-        foreach ($dom->getElementsByTagName('*') as $node) {
-            $origins[] = isset($added[\spl_object_id($node)]) ? null : [self::file($node->baseURI ?? '', $source), $node->getLineNo()];
-
-            // the base the expansion recorded; Psalm reads paths from the config's directory either way
-            if (!isset($based[\spl_object_id($node)]) && $node->hasAttributeNS(self::XML, 'base')) {
-                $node->removeAttributeNS(self::XML, 'base');
-            }
         }
 
         $xml = (string) $dom->saveXML();
@@ -120,7 +126,19 @@ final readonly class ConfigCopy
             $xml = \substr($xml, (int) \strpos($xml, "\n") + 1);
         }
 
-        $path = \dirname($source) . '/.psalm-tester-' . \bin2hex(\random_bytes(6)) . '.xml';
+        $copy = new \DOMDocument();
+        $copy->loadXML($xml);
+        $copied = $copy->getElementsByTagName('*');
+        $lines = [];
+
+        foreach ($dom->getElementsByTagName('*') as $index => $element) {
+            $origin = $origins[\spl_object_id($element)] ?? null;
+            $line = $copied->item($index)?->getLineNo();
+
+            if ($origin !== null && $line !== null) {
+                $lines[] = [$line, $origin[1], $origin[2]];
+            }
+        }
 
         if (@\file_put_contents($path, $xml) !== \strlen($xml)) {
             @\unlink($path);
@@ -128,20 +146,29 @@ final readonly class ConfigCopy
             return 'Failed to write a copy of psalm.xml beside it.';
         }
 
-        $copy = new \DOMDocument();
-        $copy->loadXML($xml);
-        $lines = [];
-        $index = 0;
+        // the spelling Psalm reports it by
+        $real = \realpath($path);
 
-        foreach ($copy->getElementsByTagName('*') as $node) {
-            $origin = $origins[$index++] ?? null;
+        return new self($real === false ? $path : $real, $source, $lines);
+    }
 
-            if ($origin !== null) {
-                $lines[] = [$node->getLineNo(), ...$origin];
-            }
+    /**
+     * Rewrites what Psalm printed about the copy (its path, the line of a config error) as what it
+     * says about psalm.xml or the included file the line comes from.
+     */
+    public function relocateText(string $text): string
+    {
+        if (!\str_contains($text, $this->path)) {
+            return $text;
         }
 
-        return new self($path, $source, $lines);
+        $text = (string) \preg_replace_callback('/Error on line (\d+)/', function (array $match): string {
+            [$file, $line] = $this->locate($this->path, (int) $match[1]);
+
+            return 'Error on line ' . $line . ($file === $this->source ? '' : ' of ' . $file);
+        }, $text);
+
+        return \str_replace($this->path, $this->source, $text);
     }
 
     /**
@@ -169,9 +196,39 @@ final readonly class ConfigCopy
         return $at;
     }
 
-    public function remove(): void
+    /**
+     * The file with its XIncludes expanded as Psalm expands them: warnings (an include with a
+     * fallback) pass, errors do not.
+     *
+     * @return \DOMDocument|string the document, or why there is none
+     */
+    private static function load(string $source, int $flags): \DOMDocument|string
     {
-        @\unlink($this->path);
+        $dom = new \DOMDocument();
+        $dom->preserveWhiteSpace = true;
+        $internalErrors = \libxml_use_internal_errors(true);
+        \libxml_clear_errors();
+
+        try {
+            if (!$dom->load($source, \LIBXML_NONET) || $dom->documentElement === null) {
+                return 'psalm.xml does not load, so the polyfill plugin cannot be added to it.';
+            }
+
+            if ($dom->getElementsByTagNameNS(self::XINCLUDE, 'include')->length > 0) {
+                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | $flags);
+
+                foreach (\libxml_get_errors() as $error) {
+                    if ($error->level >= \LIBXML_ERR_ERROR) {
+                        return \sprintf('The XIncludes of psalm.xml do not expand: %s, so the polyfill plugin cannot be added to it.', \trim($error->message));
+                    }
+                }
+            }
+
+            return $dom;
+        } finally {
+            \libxml_clear_errors();
+            \libxml_use_internal_errors($internalErrors);
+        }
     }
 
     private static function file(string $uri, string $source): string
