@@ -214,9 +214,12 @@ final class ProcessRunner
     }
 
     /**
+     * Kills the process and every process it started, the descendants first.
+     *
+     * @internal
      * @param resource $process
      */
-    private static function kill($process): void
+    public static function kill($process): void
     {
         // Psalm re-execs itself into a child PHP process when its own restarter needs
         // different ini/opcache/JIT settings (PsalmRestarter). That child is spawned via a
