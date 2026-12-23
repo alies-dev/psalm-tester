@@ -56,22 +56,47 @@ final readonly class PolyfillProducer implements Producer
 
         $receipt = \sys_get_temp_dir() . '/psalm-tester-receipt-' . \bin2hex(\random_bytes(8)) . '.json';
         $nonce = \bin2hex(\random_bytes(16));
-        $config = ConfigCopy::write($suite->config, $skipped === [] ? null : self::ignoring($skipped));
+        $path = ConfigCopy::pathBeside($suite->config);
 
-        if (\is_string($config)) {
-            return new Evidence($config);
+        if ($path === null) {
+            return new Evidence('psalm.xml does not load, so the polyfill plugin cannot be added to it.');
         }
 
+        /** @var resource|null $process */
+        $process = null;
+        // From before the copy exists until it is gone again: an interrupt (SIGINT, SIGTERM, with
+        // ext-pcntl) kills Psalm and the processes it started, removes this run's files and ends
+        // psalm-tester with the usual status, 128 + the signal.
+        $restore = self::onInterrupt(static function (int $signal) use (&$process, $path, $receipt): void {
+            if (\is_resource($process)) {
+                ProcessRunner::kill($process);
+                \proc_close($process);
+            }
+
+            @\unlink($path);
+            @\unlink($receipt);
+
+            /** @psalm-suppress ForbiddenCode the interrupted run ends here, as it would without the handler */
+            exit(128 + $signal);
+        });
+
         try {
-            [$exitCode, $stdout, $stderr] = $this->execute([VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config, $receipt);
+            $config = ConfigCopy::write($suite->config, $path, $skipped === [] ? null : self::ignoring($skipped));
+
+            if (\is_string($config)) {
+                return new Evidence($config);
+            }
+
+            [$exitCode, $stdout, $stderr] = $this->execute([VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config, $process);
             $receiptJson = \is_file($receipt) ? (string) \file_get_contents($receipt) : null;
         } finally {
             @\unlink($receipt);
-            $config->remove();
+            @\unlink($path);
+            $restore();
         }
 
         // what Psalm says about the copy is about psalm.xml
-        $stderr = \str_replace($config->path, $config->source, $stderr);
+        $stderr = $config->relocateText($stderr);
 
         // Psalm loads plugin classes through the project's autoloader or its own
         if ($exitCode !== 0 && $exitCode !== 2 && \str_contains($stderr, EntryPoint::class)) {
@@ -293,13 +318,14 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
-     * Runs Psalm with the copy. An interrupt (SIGINT, SIGTERM, with ext-pcntl) stops Psalm, removes
-     * this run's copy and receipt and ends psalm-tester with the usual status, 128 + the signal.
+     * Runs Psalm with the copy, polled so that an interrupt is handled while it runs.
      *
      * @param array<string, string> $env
+     * @param resource|null $process
+     * @param-out resource $process the running Psalm, for the interrupt handler
      * @return array{int, string, string}
      */
-    private function execute(array $env, ConfigCopy $config, string $receipt): array
+    private function execute(array $env, ConfigCopy $config, &$process): array
     {
         $stdout = \tmpfile();
         $stderr = \tmpfile();
@@ -316,27 +342,12 @@ final readonly class PolyfillProducer implements Producer
             throw new \RuntimeException(\sprintf('Failed to start %s.', $this->psalm));
         }
 
-        $restore = self::onInterrupt(static function (int $signal) use ($process, $config, $receipt): void {
-            \proc_terminate($process, $signal);
-            \proc_close($process);
-            $config->remove();
-            @\unlink($receipt);
-
-            /** @psalm-suppress ForbiddenCode the interrupted run ends here, as it would without the handler */
-            exit(128 + $signal);
-        });
-
         $status = \proc_get_status($process);
 
-        try {
-            // polled, so that an interrupt is handled while Psalm runs
-            while ($status['running']) {
-                /** @psalm-suppress ForbiddenCode a short wait between polls of the Psalm process */
-                \usleep(10_000);
-                $status = \proc_get_status($process);
-            }
-        } finally {
-            $restore();
+        while ($status['running']) {
+            /** @psalm-suppress ForbiddenCode a short wait between polls of the Psalm process */
+            \usleep(10_000);
+            $status = \proc_get_status($process);
         }
 
         \proc_close($process);

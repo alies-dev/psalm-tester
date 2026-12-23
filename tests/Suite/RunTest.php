@@ -350,6 +350,10 @@ final class RunTest extends SuiteTestCase
             'plugins.xml' => $included,
         ]];
 
+        yield 'an optional include whose fallback has the plugins' => [[
+            'psalm.xml' => (string) \preg_replace('#<plugins>.*?</plugins>#s', '<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="missing.xml"><xi:fallback>' . $included . '</xi:fallback></xi:include>', self::config()),
+        ]];
+
         yield 'two plugins sections, Psalm reads the first' => [[
             'psalm.xml' => \str_replace('</plugins>', '</plugins><plugins></plugins>', self::config()),
         ]];
@@ -416,22 +420,47 @@ final class RunTest extends SuiteTestCase
     }
 
     #[RequiresPhpExtension('pcntl')]
-    public function testAnInterruptedRunLeavesNoCopyOfTheConfig(): void
+    public function testAnInterruptedRunLeavesNoCopyOfTheConfigAndNoPsalm(): void
     {
         $suite = $this->exampleCopy();
+        $pidFile = $this->scratchDir() . '/worker.pid';
         $pipes = [];
-        $process = \proc_open([\PHP_BINARY, self::ROOT . '/bin/psalm-tester', 'run', self::TAMPERING_PSALM, $suite], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, self::ROOT, ['TAMPER' => 'sleep'] + \getenv());
+        // the launcher ignores SIGINT and the analyser is its child, as when Psalm restarts itself
+        $process = \proc_open([\PHP_BINARY, self::ROOT . '/bin/psalm-tester', 'run', self::TAMPERING_PSALM, $suite], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, self::ROOT, ['TAMPER' => 'restart', 'WORKER_PID' => $pidFile] + \getenv());
         self::assertIsResource($process);
 
-        for ($wait = 0; $wait < 200 && \glob($suite . '/.psalm-tester-*.xml') === []; ++$wait) {
+        for ($wait = 0; $wait < 200 && (\glob($suite . '/.psalm-tester-*.xml') === [] || !\is_file($pidFile)); ++$wait) {
             \usleep(50_000);
         }
 
         self::assertNotSame([], \glob($suite . '/.psalm-tester-*.xml'), 'the run never wrote its copy');
+        self::assertFileExists($pidFile, 'the worker never started');
+        $worker = (int) \file_get_contents($pidFile);
+        $interrupted = \microtime(true);
         \proc_terminate($process, \SIGINT);
 
         self::assertSame(130, \proc_close($process));
+        // the worker sleeps a minute: waiting for it would take that long
+        self::assertLessThan(20, \microtime(true) - $interrupted);
         self::assertSame([], \glob($suite . '/.psalm-tester-*.xml'));
+        self::assertSame('', \trim((string) \shell_exec('ps -o pid= -p ' . $worker)), 'the worker outlived the run');
+    }
+
+    public function testAConfigErrorIsShownAtItsLineOfPsalmXml(): void
+    {
+        // the include adds lines to the copy before the invalid element
+        $config = (string) \preg_replace('#<plugins>.*?</plugins>#s', "<xi:include xmlns:xi=\"http://www.w3.org/2001/XInclude\" href=\"plugins.xml\"/>\n    <notAnElement/>", self::config());
+        $suite = $this->exampleCopy([
+            'psalm.xml' => $config,
+            'plugins.xml' => "<plugins xmlns=\"https://getpsalm.org/schema/config\">\n\n\n\n        <pluginClass class=\"AliesDev\\PsalmTester\\Tests\\Fixtures\\ExamplePlugin\\Plugin\"/>\n    </plugins>\n",
+        ]);
+        $line = \count(\explode("\n", (string) \strstr($config, '<notAnElement/>', true)));
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString(\sprintf('Error on line %d:', $line), $out);
+        self::assertStringNotContainsString('.psalm-tester-', $out);
     }
 
     public function testAFixtureIncludedByAnotherIsCheckedOnItsOwn(): void
