@@ -281,6 +281,19 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString($expectedOutput, $out);
     }
 
+    public function testPsalmsCrashReportOutlivesTheRun(): void
+    {
+        \putenv('TAMPER=crash');
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $this->exampleCopy()]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertSame(1, \preg_match('/Full report: (\S+)/', $out, $match), $out);
+        self::assertStringNotContainsString('psalm-tester-run-', $match[1]);
+        self::assertSame("Psalm crashed\n", @\file_get_contents($match[1]));
+        \unlink($match[1]);
+    }
+
     public function testThePolyfillLeavesPsalmsIssuesAsTheyAre(): void
     {
         // A plugin given as a file is scanned with every class it names, Psalm's own source among them,
@@ -380,7 +393,7 @@ final class RunTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', $suite]);
 
         self::assertSame(255, $exitCode, $out);
-        self::assertStringContainsString('The XIncludes of psalm.xml do not expand', $out);
+        self::assertStringContainsString('psalm.xml has XIncludes that do not expand', $out);
     }
 
     public function testASymlinkedConfigReadsPathsFromWhereItLives(): void
@@ -698,6 +711,19 @@ final class RunTest extends SuiteTestCase
 
         self::assertStringContainsString("  Scoped run: Psalm analysed 1 of the suite's 5 fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
         self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
+    }
+
+    public function testAScopedSuiteThatVanishesDuringTheRunIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Plain.php' => "<?php\n\necho example_answer();\n"]);
+        \putenv('TAMPER=vanish');
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, '--format=json', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        /** @var array{suites: list<array{problems: list<array{message: string}>}>} $report */
+        $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('is not a suite: it needs psalm.xml and fixtures/. while Psalm analysed the suite', \implode("\n", \array_column($report['suites'][0]['problems'], 'message')));
     }
 
     public function testAScopedNoIssuesFixturePassesWhenTheSuiteHasAControlElsewhere(): void

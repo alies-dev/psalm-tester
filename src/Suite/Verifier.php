@@ -18,13 +18,13 @@ use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
  */
 final readonly class Verifier
 {
+    /** The reason of every file of a suite whose run proved nothing; the report prints it once. */
+    public const NOTHING_PROVED = 'The suite run proved nothing, see the suite problem.';
+
     /**
      * Issue kinds whose report depends on code outside the analysed files (unused code, a class
      * nothing extends): a scoped run neither passes nor fails them.
      */
-    /** The reason of every file of a suite whose run proved nothing; the report prints it once. */
-    public const NOTHING_PROVED = 'The suite run proved nothing, see the suite problem.';
-
     private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|ReturnValue)|PossiblyUnusedParam|ClassMustBeFinal)$/';
 
     /**
@@ -184,8 +184,9 @@ final readonly class Verifier
      */
     private static function controlOutsideScope(Suite $suite): bool
     {
-        foreach (Suite::load($suite->directory)->fixtures as $fixture) {
-            if (!\in_array($fixture, $suite->fixtures, true) && SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
+        // the fixtures known before the run: the suite may be gone by now, which the drift reports
+        foreach ($suite->scope['others'] ?? [] as $fixture) {
+            if (SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
                 return true;
             }
         }
