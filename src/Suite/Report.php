@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 /**
- * Renders suite results as text or JSON. Narrowing to some fixtures changes only which fixture
- * lines are printed; suite problems, support files and the exit code always cover the whole suite.
+ * Renders suite results as text or JSON. With --whole-suite, narrowing to some fixtures changes only
+ * which fixture lines are printed; suite problems, support files and the exit code cover the whole
+ * suite. A scoped run covers its fixtures and support/, and lists what it leaves to the whole suite.
  * The text sums up issues outside the suite's files per issue type and place, so it fits a screen;
  * the JSON lists every issue.
  *
@@ -51,6 +52,7 @@ final readonly class Report
     {
         $out = '';
         $counts = ['pass' => 0, 'fail' => 0, 'unchecked' => 0, 'skipped' => 0];
+        $scoped = false;
 
         foreach ($this->runs as $run) {
             $result = $run['result'];
@@ -63,6 +65,15 @@ final readonly class Report
                 \count($suite->fixtures),
                 \count($suite->support),
             );
+
+            if ($suite->scope !== null) {
+                $scoped = true;
+                $out .= \sprintf(
+                    "  Scoped run: Psalm analysed %d of the suite's %d fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n",
+                    \count($suite->fixtures),
+                    $suite->scope['total'],
+                );
+            }
 
             foreach ($result->files as $file) {
                 $verdict = $file->verdict();
@@ -98,6 +109,10 @@ final readonly class Report
                 $out .= \sprintf("  %-9s  suite: %s\n", \strtoupper($problem['verdict']->value), \str_replace("\n", "\n             ", $problem['message']));
             }
 
+            foreach ($result->notChecked as $message) {
+                $out .= '  NOT CHECKED  ' . $message . "\n";
+            }
+
             $out .= $this->outside($outside, '  FAIL       suite: ', 'error');
             $out .= $this->outside($result->notes, '  note       ', 'info');
 
@@ -113,11 +128,12 @@ final readonly class Report
         }
 
         return $out . \sprintf(
-            "Fixtures: %d passed, %d failed, %d unchecked%s. Exit code %d.\n",
+            "Fixtures: %d passed, %d failed, %d unchecked%s%s. Exit code %d.\n",
             $counts['pass'],
             $counts['fail'],
             $counts['unchecked'],
             $counts['skipped'] === 0 ? '' : \sprintf(', %d skipped', $counts['skipped']),
+            $scoped ? '; scoped run, the whole suite is not checked' : '',
             $this->exitCode(),
         );
     }
@@ -146,7 +162,9 @@ final readonly class Report
                 'psalm' => $result->evidence->psalmVersion,
                 'verdict' => $result->verdict()->value,
                 'exit' => $result->verdict()->exitCode(),
+                'scope' => $result->suite->scope === null ? null : ['fixtures' => \count($result->suite->fixtures), 'total' => $result->suite->scope['total']],
                 'problems' => \array_map(static fn(array $problem): array => ['verdict' => $problem['verdict']->value, 'message' => $problem['message']], $result->problems),
+                'not_checked' => $result->notChecked,
                 'notes' => \array_map(fn(ReportedIssue $issue): string => 'Info outside the suite\'s files: ' . $this->verifier->describe($issue), $result->notes),
                 'files' => $files,
             ];

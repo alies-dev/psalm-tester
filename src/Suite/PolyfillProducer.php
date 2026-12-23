@@ -14,6 +14,8 @@ use AliesDev\PsalmTester\ProcessRunner;
  *
  * @internal
  * @psalm-import-type Witness from Evidence
+ * @psalm-type Live = array{path: string, receipt: string, process: resource|null}
+ * @psalm-type Run = array{suite: Suite, config: ConfigCopy, receipt: string, nonce: string, process: resource, stdout: resource, stderr: resource}
  */
 final readonly class PolyfillProducer implements Producer
 {
@@ -44,56 +46,244 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
-     * The polyfill is loaded as a `<pluginClass>`, and skipped fixtures are left out, through a copy of
-     * psalm.xml (ConfigCopy); the suite's psalm.xml is never changed.
+     * One Psalm process per suite, up to $jobs at a time. The polyfill is loaded as a `<pluginClass>`
+     * through a copy of psalm.xml (ConfigCopy), autoloaded like any plugin; the suite's psalm.xml is
+     * never changed; so are a suite's skipped fixtures left out. From before a copy of psalm.xml exists
+     * until every one is gone again, an interrupt (SIGINT, SIGTERM, with ext-pcntl) kills each running Psalm
+     * with the processes it started, removes this run's files and ends psalm-tester with the usual
+     * status, 128 + the signal.
+     *
+     * @param list<Suite> $suites
+     * @param positive-int $jobs
+     * @param array<int, list<string>> $skipped by the index of a suite: fixtures to leave out of the analysis (real paths)
+     * @return list<Evidence> in the order of $suites
      */
     #[\Override]
-    public function produce(Suite $suite, array $skipped = []): Evidence
+    public function produceAll(array $suites, int $jobs, array $skipped = []): array
+    {
+        /** @var array<int, Live> $live */
+        $live = [];
+        $restore = self::onInterrupt(static function (int $signal) use (&$live): void {
+            self::abandon($live);
+
+            /** @psalm-suppress ForbiddenCode the interrupted run ends here, as it would without the handler */
+            exit(128 + $signal);
+        });
+        /** @var array<int, Evidence> $evidence */
+        $evidence = [];
+        /** @var array<int, Run> $running */
+        $running = [];
+
+        try {
+            foreach ($suites as $i => $suite) {
+                while (\count($running) >= $jobs) {
+                    $this->reap($running, $live, $evidence);
+                }
+
+                $started = $this->start($suite, $i, $live, $skipped[$i] ?? []);
+
+                if ($started instanceof Evidence) {
+                    $evidence[$i] = $started;
+                } else {
+                    $running[$i] = $started;
+                }
+            }
+
+            while ($running !== []) {
+                $this->reap($running, $live, $evidence);
+            }
+        } finally {
+            // left only when something threw
+            self::abandon($live);
+            $restore();
+        }
+
+        \ksort($evidence);
+
+        return \array_values($evidence);
+    }
+
+    /**
+     * Writes the suite's copy of psalm.xml and starts Psalm on it.
+     *
+     * @param array<int, Live> $live
+     * @param list<string> $skipped
+     * @param-out array<int, Live> $live
+     * @return Run|Evidence
+     */
+    private function start(Suite $suite, int $key, array &$live, array $skipped): array|Evidence
     {
         if ($skipped !== [] && \count($skipped) === \count($suite->fixtures)) {
             return new Evidence('Every fixture of the suite is skipped, so nothing was analysed.');
         }
 
-        $receipt = \sys_get_temp_dir() . '/psalm-tester-receipt-' . \bin2hex(\random_bytes(8)) . '.json';
-        $nonce = \bin2hex(\random_bytes(16));
         $path = ConfigCopy::pathBeside($suite->config);
 
         if ($path === null) {
             return new Evidence('psalm.xml does not load, so the polyfill plugin cannot be added to it.');
         }
 
-        /** @var resource|null $process */
-        $process = null;
-        // From before the copy exists until it is gone again: an interrupt (SIGINT, SIGTERM, with
-        // ext-pcntl) kills Psalm and the processes it started, removes this run's files and ends
-        // psalm-tester with the usual status, 128 + the signal.
-        $restore = self::onInterrupt(static function (int $signal) use (&$process, $path, $receipt): void {
-            if (\is_resource($process)) {
-                ProcessRunner::kill($process);
-                \proc_close($process);
-            }
-
-            @\unlink($path);
-            @\unlink($receipt);
-
-            /** @psalm-suppress ForbiddenCode the interrupted run ends here, as it would without the handler */
-            exit(128 + $signal);
+        $receipt = \sys_get_temp_dir() . '/psalm-tester-receipt-' . \bin2hex(\random_bytes(8)) . '.json';
+        $nonce = \bin2hex(\random_bytes(16));
+        $live[$key] = ['path' => $path, 'receipt' => $receipt, 'process' => null];
+        $config = ConfigCopy::write($suite->config, $path, match (true) {
+            $suite->scope !== null => self::scopeTo($suite, $skipped),
+            $skipped !== [] => self::ignoring($skipped),
+            default => null,
         });
 
-        try {
-            $config = ConfigCopy::write($suite->config, $path, $skipped === [] ? null : self::ignoring($skipped));
+        if (\is_string($config)) {
+            @\unlink($path);
+            unset($live[$key]);
 
-            if (\is_string($config)) {
-                return new Evidence($config);
+            return new Evidence($config);
+        }
+
+        $stdout = \tmpfile();
+        $stderr = \tmpfile();
+
+        if ($stdout === false || $stderr === false) {
+            throw new \RuntimeException('Failed to create temporary files for Psalm output.');
+        }
+
+        $nullDevice = \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+        $pipes = [];
+        $process = \proc_open(
+            $this->command($config->path),
+            [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr],
+            $pipes,
+            $this->projectRoot,
+            [VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce] + \getenv(),
+        );
+
+        if (!\is_resource($process)) {
+            throw new \RuntimeException(\sprintf('Failed to start %s.', $this->psalm));
+        }
+
+        $live[$key]['process'] = $process;
+
+        return ['suite' => $suite, 'config' => $config, 'receipt' => $receipt, 'nonce' => $nonce, 'process' => $process, 'stdout' => $stdout, 'stderr' => $stderr];
+    }
+
+    /**
+     * Waits, polling, until at least one running Psalm has exited, and turns each that has into evidence.
+     *
+     * @param array<int, Run> $running
+     * @param array<int, Live> $live
+     * @param array<int, Evidence> $evidence
+     * @param-out array<int, Run> $running
+     * @param-out array<int, Live> $live
+     * @param-out array<int, Evidence> $evidence
+     */
+    private function reap(array &$running, array &$live, array &$evidence): void
+    {
+        while (true) {
+            $done = false;
+
+            foreach ($running as $key => $run) {
+                $status = \proc_get_status($run['process']);
+
+                if ($status['running']) {
+                    continue;
+                }
+
+                \proc_close($run['process']);
+                $evidence[$key] = $this->finish($run, $status['signaled'] ? 128 + $status['termsig'] : $status['exitcode']);
+                unset($running[$key], $live[$key]);
+                $done = true;
             }
 
-            [$exitCode, $stdout, $stderr] = $this->execute([VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config, $process);
-            $receiptJson = \is_file($receipt) ? (string) \file_get_contents($receipt) : null;
-        } finally {
-            @\unlink($receipt);
-            @\unlink($path);
-            $restore();
+            if ($done || $running === []) {
+                return;
+            }
+
+            /** @psalm-suppress ForbiddenCode a short wait between polls of the Psalm processes */
+            \usleep(10_000);
         }
+    }
+
+    /**
+     * Kills what is still running and removes the files of every run that has not finished.
+     *
+     * @param array<int, Live> $live
+     * @param-out array<int, Live> $live
+     */
+    private static function abandon(array &$live): void
+    {
+        foreach ($live as $run) {
+            if (\is_resource($run['process'])) {
+                ProcessRunner::kill($run['process']);
+                \proc_close($run['process']);
+            }
+
+            @\unlink($run['path']);
+            @\unlink($run['receipt']);
+        }
+
+        $live = [];
+    }
+
+    /**
+     * A scoped run's projectFiles: the selected fixtures but the skipped ones, and support/, keeping
+     * what the config ignores.
+     *
+     * @param list<string> $skipped
+     * @return \Closure(\DOMElement, \Closure(string): \DOMElement): ?string
+     */
+    private static function scopeTo(Suite $suite, array $skipped): \Closure
+    {
+        return static function (\DOMElement $root, \Closure $element) use ($suite, $skipped): ?string {
+            $projectFiles = null;
+
+            foreach ($root->childNodes as $child) {
+                if ($child instanceof \DOMElement && $child->localName === 'projectFiles') {
+                    $projectFiles = $child;
+
+                    break;
+                }
+            }
+
+            if ($projectFiles === null) {
+                return 'psalm.xml has no <projectFiles>, so the run cannot be scoped to the selected fixtures: run the whole suite.';
+            }
+
+            foreach (\iterator_to_array($projectFiles->childNodes) as $child) {
+                if ($child instanceof \DOMElement && \in_array($child->localName, ['directory', 'file'], true)) {
+                    $projectFiles->removeChild($child);
+                }
+            }
+
+            foreach (\array_diff($suite->fixtures, $skipped) as $fixture) {
+                $file = $element('file');
+                $file->setAttribute('name', $fixture);
+                $projectFiles->appendChild($file);
+            }
+
+            if ($suite->support !== []) {
+                $support = $element('directory');
+                $support->setAttribute('name', $suite->directory . \DIRECTORY_SEPARATOR . 'support');
+                $projectFiles->appendChild($support);
+            }
+
+            return null;
+        };
+    }
+
+    /**
+     * @param Run $run
+     */
+    private function finish(array $run, int $exitCode): Evidence
+    {
+        $config = $run['config'];
+        $nonce = $run['nonce'];
+        \rewind($run['stdout']);
+        \rewind($run['stderr']);
+        $stdout = (string) \stream_get_contents($run['stdout']);
+        $stderr = (string) \stream_get_contents($run['stderr']);
+        $receiptJson = \is_file($run['receipt']) ? (string) \file_get_contents($run['receipt']) : null;
+        @\unlink($run['receipt']);
+        @\unlink($config->path);
+        $suite = $run['suite'];
 
         // what Psalm says about the copy is about psalm.xml
         $stderr = $config->relocateText($stderr);
@@ -315,47 +505,6 @@ final readonly class PolyfillProducer implements Producer
 
             return null;
         };
-    }
-
-    /**
-     * Runs Psalm with the copy, polled so that an interrupt is handled while it runs.
-     *
-     * @param array<string, string> $env
-     * @param resource|null $process
-     * @param-out resource $process the running Psalm, for the interrupt handler
-     * @return array{int, string, string}
-     */
-    private function execute(array $env, ConfigCopy $config, &$process): array
-    {
-        $stdout = \tmpfile();
-        $stderr = \tmpfile();
-
-        if ($stdout === false || $stderr === false) {
-            throw new \RuntimeException('Failed to create temporary files for Psalm output.');
-        }
-
-        $nullDevice = \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-        $pipes = [];
-        $process = \proc_open($this->command($config->path), [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr], $pipes, $this->projectRoot, $env + \getenv());
-
-        if (!\is_resource($process)) {
-            throw new \RuntimeException(\sprintf('Failed to start %s.', $this->psalm));
-        }
-
-        $status = \proc_get_status($process);
-
-        while ($status['running']) {
-            /** @psalm-suppress ForbiddenCode a short wait between polls of the Psalm process */
-            \usleep(10_000);
-            $status = \proc_get_status($process);
-        }
-
-        \proc_close($process);
-        $exitCode = $status['signaled'] ? 128 + $status['termsig'] : $status['exitcode'];
-        \rewind($stdout);
-        \rewind($stderr);
-
-        return [$exitCode, (string) \stream_get_contents($stdout), (string) \stream_get_contents($stderr)];
     }
 
     /**

@@ -274,7 +274,10 @@ tests/psalm/default/support/**.php   # optional shared declarations; an unexpect
 ```
 
 The plugin under test must be a `<pluginClass>` of the suite. The fixtures of a suite share one analysis, so
-clashing declarations or other options go to another suite (`tests/psalm/php82/`, for example).
+clashing declarations or other options go to another suite (`tests/psalm/php82/`, for example). A fixture uses only
+its own declarations and `support/`: a class or function that several fixtures need goes to `support/`, since a
+scoped run (below) analyses the selected fixtures without the others, and a fixture that relies on another one fails
+there (an `UndefinedClass`, say).
 
 ### Expectations
 
@@ -335,14 +338,23 @@ acme_count('x');
 
 ```shell
 vendor/bin/psalm-tester run                                         # every tests/psalm/*/psalm.xml
-vendor/bin/psalm-tester run tests/psalm/default/fixtures/Count.php  # analyses the suite, prints one fixture
+vendor/bin/psalm-tester run tests/psalm/default/fixtures/Count.php  # a scoped run: this fixture and support/
+vendor/bin/psalm-tester run --whole-suite tests/psalm/default/fixtures/Count.php  # the suite, one fixture printed
 vendor/bin/psalm-tester bless tests/psalm/default/fixtures/Count.php
 vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt tests/psalm/default
 ```
 
-- `run [PATH ...]`: a path is a suite directory, its `psalm.xml`, a fixture or a directory inside `fixtures/`. The
-  whole suite is always analysed and decides the exit code; a fixture or directory only narrows which fixtures are
-  printed, and failures elsewhere are counted in one line. Failures read `path:line: ...`, relative to the working
+- `run [PATH ...]`: a path is a suite directory, its `psalm.xml`, a fixture or a directory inside `fixtures/`. A suite
+  directory or `psalm.xml` runs the whole suite. A fixture or a directory inside `fixtures/` is a scoped run: Psalm
+  analyses only the selected fixtures and `support/`, which is faster on a large suite, and the exit code covers
+  them. What needs the whole suite is not checked and listed as `NOT CHECKED`, neither passing nor failing: issues
+  of kinds that depend on code elsewhere (unused code, `ClassMustBeFinal`) and any issue outside the selected
+  fixtures and `support/`; a marker of such a kind leaves its fixture unchecked. Run the whole suite before pushing.
+  `--whole-suite` analyses the whole suite and only narrows which fixtures are printed; failures elsewhere are then
+  counted in one line. Suites run `--jobs=N` at a time (default: the number of CPU cores, `1` runs them one by one),
+  each in its own Psalm process; the output is the same for any `N`, and the worst exit code wins. Each Psalm
+  process takes its own memory (about 0.9 GB per suite for psalm-plugin-laravel), so lower `--jobs` on a small
+  machine. Failures read `path:line: ...`, relative to the working
   directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
   class in `vendor/`, say) fail the suite and are summed up in one line per issue type and place (a Composer package
   `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. `--psalm=PATH`

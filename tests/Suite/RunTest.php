@@ -422,33 +422,37 @@ final class RunTest extends SuiteTestCase
     #[RequiresPhpExtension('pcntl')]
     public function testAnInterruptedRunLeavesNoCopyOfTheConfigAndNoPsalm(): void
     {
-        $suite = $this->exampleCopy();
+        $suites = [$this->exampleCopy(), $this->exampleCopy()];
         $pidFile = $this->scratchDir() . '/worker.pid';
+        $copies = static fn(): array => [...\glob($suites[0] . '/.psalm-tester-*.xml') ?: [], ...\glob($suites[1] . '/.psalm-tester-*.xml') ?: []];
+        $workers = static fn(): array => \is_file($pidFile) ? \array_map('intval', \file($pidFile, \FILE_IGNORE_NEW_LINES | \FILE_SKIP_EMPTY_LINES) ?: []) : [];
         $pipes = [];
-        // the launcher ignores SIGINT and the analyser is its child, as when Psalm restarts itself
-        $process = \proc_open([\PHP_BINARY, self::ROOT . '/bin/psalm-tester', 'run', self::TAMPERING_PSALM, $suite], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, self::ROOT, ['TAMPER' => 'restart', 'WORKER_PID' => $pidFile] + \getenv());
+        // two suites at a time; each launcher ignores SIGINT and its analyser is its child, as when Psalm restarts itself
+        $process = \proc_open([\PHP_BINARY, self::ROOT . '/bin/psalm-tester', 'run', '--jobs=2', self::TAMPERING_PSALM, ...$suites], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, self::ROOT, ['TAMPER' => 'restart', 'WORKER_PID' => $pidFile] + \getenv());
         self::assertIsResource($process);
 
-        for ($wait = 0; $wait < 200 && (\glob($suite . '/.psalm-tester-*.xml') === [] || !\is_file($pidFile)); ++$wait) {
+        for ($wait = 0; $wait < 200 && (\count($copies()) < 2 || \count($workers()) < 2); ++$wait) {
             \usleep(50_000);
         }
 
-        self::assertNotSame([], \glob($suite . '/.psalm-tester-*.xml'), 'the run never wrote its copy');
-        self::assertFileExists($pidFile, 'the worker never started');
-        $worker = (int) \file_get_contents($pidFile);
+        self::assertCount(2, $copies(), 'the run never wrote both copies');
+        self::assertCount(2, $workers(), 'the workers never started');
         $interrupted = \microtime(true);
         \proc_terminate($process, \SIGINT);
 
         self::assertSame(130, \proc_close($process));
-        // the worker sleeps a minute: waiting for it would take that long
+        // the workers sleep a minute: waiting for them would take that long
         self::assertLessThan(20, \microtime(true) - $interrupted);
-        self::assertSame([], \glob($suite . '/.psalm-tester-*.xml'));
-        // a killed worker can stay listed until it is reaped (a zombie, Z) for a moment
-        for ($wait = 0; $wait < 50 && !\in_array(\trim((string) \shell_exec('ps -o stat= -p ' . $worker)), ['', 'Z'], true); ++$wait) {
-            \usleep(100_000);
-        }
+        self::assertSame([], $copies());
 
-        self::assertContains(\trim((string) \shell_exec('ps -o stat= -p ' . $worker)), ['', 'Z'], 'the worker outlived the run');
+        foreach ($workers() as $worker) {
+            // a killed worker can stay listed until it is reaped (a zombie, Z) for a moment
+            for ($wait = 0; $wait < 50 && !\in_array(\trim((string) \shell_exec('ps -o stat= -p ' . $worker)), ['', 'Z'], true); ++$wait) {
+                \usleep(100_000);
+            }
+
+            self::assertContains(\trim((string) \shell_exec('ps -o stat= -p ' . $worker)), ['', 'Z'], 'a worker outlived the run');
+        }
     }
 
     public function testAConfigErrorIsShownAtItsLineOfPsalmXml(): void
@@ -487,8 +491,33 @@ final class RunTest extends SuiteTestCase
         $wrong = $this->exampleCopy(['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"]);
         $unchecked = $this->exampleCopy(['fixtures/Dead.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nfunction dead(): void\n{\n    return;\n    assertType('int', 1);\n}\n"]);
 
-        self::assertSame(2, self::cli(['run', $passing, $wrong])[0]);
-        self::assertSame(255, self::cli(['run', $wrong, $unchecked, $passing])[0]);
+        foreach (['--jobs=1', '--jobs=4'] as $jobs) {
+            self::assertSame(2, self::cli(['run', $jobs, $passing, $wrong])[0]);
+            self::assertSame(255, self::cli(['run', $jobs, $wrong, $unchecked, $passing])[0]);
+        }
+    }
+
+    public function testSuitesRunInParallelPrintWhatTheyPrintOneAtATime(): void
+    {
+        $suites = [
+            $this->exampleCopy(),
+            $this->exampleCopy(['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"]),
+            $this->exampleCopy(['fixtures/Dead.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nfunction dead(): void\n{\n    return;\n    assertType('int', 1);\n}\n"]),
+        ];
+
+        $one = self::cli(['run', '--jobs=1', ...$suites]);
+        $four = self::cli(['run', '--jobs=4', ...$suites]);
+
+        self::assertSame(255, $one[0], $one[1]);
+        self::assertSame($one, $four);
+    }
+
+    public function testJobsMustBeAWholeNumber(): void
+    {
+        [$exitCode, , $err] = self::cli(['run', '--jobs=0', $this->exampleCopy()]);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('--jobs takes a whole number of suites from 1 up, not 0.', $err);
     }
 
     /**
@@ -718,27 +747,77 @@ final class RunTest extends SuiteTestCase
         $suite = $this->exampleCopy($files, 'my suite');
         \file_put_contents($suite . '/psalm.xml', \str_replace('<directory name="support"/>', '<directory name="support"/><directory name="lib"/>', (string) \file_get_contents($suite . '/psalm.xml')));
 
-        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Wrong.php']);
+        [$exitCode, $out] = self::cli(['run', '--whole-suite', $suite . '/fixtures/Wrong.php']);
 
         self::assertSame(2, $exitCode, $out);
         self::assertStringContainsString('Wrong.php:5: assertType(): expected int, actual 42.', $out);
         self::assertSame(11, \substr_count($out, "outside the suite's files"), $out);
         self::assertStringContainsString(\sprintf("  FAIL       suite: 3 errors ExampleForbiddenCall outside the suite's files, in %s/lib/d00 (first: %s/lib/d00/F0.php:3)\n", $suite, $suite), $out);
         self::assertStringContainsString("  FAIL       suite: 6 more errors outside the suite's files in 2 more (issue type, place) groups.\n", $out);
-        self::assertStringContainsString(\sprintf("Every issue with its message: vendor/bin/psalm-tester run --format=json '%s/fixtures/Wrong.php'\n", $suite), $out);
+        self::assertStringContainsString(\sprintf("Every issue with its message: vendor/bin/psalm-tester run --format=json --whole-suite '%s/fixtures/Wrong.php'\n", $suite), $out);
         self::assertLessThan(20, \substr_count($out, "\n"), $out);
 
-        [$exitCode, $json] = self::cli(['run', '--format=json', $suite . '/fixtures/Wrong.php']);
+        [$exitCode, $json] = self::cli(['run', '--format=json', '--whole-suite', $suite . '/fixtures/Wrong.php']);
 
         self::assertSame(2, $exitCode, $json);
         self::assertSame(36, \substr_count($json, "Unexpected error outside the suite's files: "), $json);
     }
 
-    public function testOneFixtureNarrowsTheDisplayButNotTheAnalysis(): void
+    public function testAScopedRunAnalysesTheSelectedFixturesAndSupportOnly(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n",
+            'fixtures/Broken.php' => "<?php\n\nuse Foo\\Clash;\n\nfinal class Clash {}\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', '--format=json', $suite . '/fixtures/Answer.php']);
+
+        self::assertSame(0, $exitCode, $out);
+        /** @var array{suites: list<array{scope: array{fixtures: int, total: int}, files: list<array{file: string, verdict: string}>}>} $report */
+        $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
+        self::assertSame(['fixtures' => 1, 'total' => 5], $report['suites'][0]['scope']);
+        self::assertSame(
+            [[\basename($suite) . '/fixtures/Answer.php', 'pass'], [\basename($suite) . '/support/functions.php', 'pass']],
+            \array_map(static fn(array $file): array => [\substr($file['file'], \strlen(\dirname($suite)) + 1), $file['verdict']], $report['suites'][0]['files']),
+        );
+
+        [, $text] = self::cli(['run', $suite . '/fixtures/Answer.php']);
+
+        self::assertStringContainsString("  Scoped run: Psalm analysed 1 of the suite's 5 fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
+        self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
+    }
+
+    public function testAScopedRunStillFailsClosedOnItsOwnFixture(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Dead.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nfunction dead(): void\n{\n    return;\n    assertType('int', 1);\n}\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Dead.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('Dead.php:8: assertType() was never analysed', $out);
+    }
+
+    public function testAScopedFixtureCannotUseAnotherFixturesDeclarations(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Declares.php' => "<?php\n\n/** @psalm-immutable */\nfinal class DeclaredInAFixture {}\n",
+            'fixtures/Uses.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('DeclaredInAFixture', new DeclaredInAFixture());\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Uses.php']);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('unexpected UndefinedClass', $out);
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testWholeSuiteAnalysesTheSuiteAndNarrowsOnlyTheDisplay(): void
     {
         $suite = $this->exampleCopy(['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"]);
 
-        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Answer.php']);
+        [$exitCode, $out] = self::cli(['run', '--whole-suite', $suite . '/fixtures/Answer.php']);
 
         self::assertSame(2, $exitCode, $out);
         self::assertStringContainsString('PASS       fixtures/Answer.php', $out);

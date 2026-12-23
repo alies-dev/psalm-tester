@@ -750,7 +750,7 @@ final readonly class Migrate
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
         $skipped = Requirements::skipped($suite, $sources, $psalm, $this->cwd);
-        $evidence = \is_string($skipped) ? new Evidence($skipped) : (new PolyfillProducer($psalm, $this->cwd))->produce($suite, \array_keys($skipped));
+        $evidence = \is_string($skipped) ? new Evidence($skipped) : (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1, [\array_keys($skipped)])[0];
 
         return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], \is_string($skipped) ? [] : $skipped);
     }
