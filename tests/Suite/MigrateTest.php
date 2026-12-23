@@ -369,6 +369,36 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("Not migrated, the fixture gets worse once the fixtures left out are gone (it used their declarations) (1):\n  B.phpt\n", $out);
     }
 
+    public function testAFixtureEditedDuringVerificationIsNeitherCountedNorRemoved(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Good.phpt', "--FILE--\n<?php\n\$x = example_answer();\n/** @psalm-check-type-exact \$x = 42 */\n--EXPECT--\n");
+        // once Psalm has analysed the converted suite, the wrapper turns assertType('42' into assertType('43'
+        \putenv('TAMPER=edit-after');
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', '--psalm=tests/bin/psalm-tampering', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('Converted @psalm-check-type into assertType() in 0 of them.', $out);
+        self::assertStringContainsString("Not migrated, the fixture changed after migrate wrote it, so it is left as it is and not counted (1):\n  Good.phpt\n", $out);
+        self::assertStringContainsString("assertType('43'", (string) \file_get_contents($dir . '/suite/fixtures/Good.php'));
+    }
+
+    public function testAnOnLineAnyExpectationBesideAFixedOneOfItsTypeTakesTheOtherIssue(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Shared.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        // every row matched to a distinct issue: the fixed row takes line 4, so the %d row is line 3
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('Migrated 1 fixtures', $out);
+        self::assertSame(0, self::cli(['run', $dir . '/suite'])[0]);
+    }
+
     public function testAMentionOfTheTagOutsideADocblockIsNoConversion(): void
     {
         $dir = $this->scratchDir();
@@ -472,6 +502,30 @@ final class MigrateTest extends SuiteTestCase
 
         self::assertSame(0, $exitCode, $out);
         self::assertStringNotContainsString('xmlns', (string) \file_get_contents($dir . '/suite/psalm.xml'));
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testAConfigWithXIncludesMigratesIntoASuiteThatLoads(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/config');
+        \mkdir($dir . '/phpt');
+        \mkdir($dir . '/suite/support', 0777, true);
+        \copy(self::EXAMPLE . '/support/functions.php', $dir . '/suite/support/functions.php');
+        $config = (string) \file_get_contents(self::EXAMPLE . '/psalm.xml');
+        \preg_match('#<plugins>.*?</plugins>#s', $config, $plugins);
+        \file_put_contents($dir . '/config/plugins.xml', \str_replace('<plugins>', '<plugins xmlns="https://getpsalm.org/schema/config">', $plugins[0]));
+        \file_put_contents($dir . '/config/psalm.xml', \str_replace($plugins[0], '<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="plugins.xml"/>', $config));
+        \file_put_contents($dir . '/phpt/Forbidden.phpt', "--FILE--\n<?php\n\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('Migrated 1 fixtures', $out);
+        self::assertStringNotContainsString('xi:include', (string) \file_get_contents($dir . '/suite/psalm.xml'));
 
         [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
 

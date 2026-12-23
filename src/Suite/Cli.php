@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Suite;
 
+use AliesDev\PsalmTester\ProcessRunner;
+
 /**
  * `psalm-tester run|bless|migrate`. Exit codes: 0 every fixture and the suite pass, 2 a mismatch,
  * 255 something was not checked, 1 a usage error or a refused bless.
@@ -57,15 +59,24 @@ final readonly class Cli
         $options = [];
         $operands = [];
 
-        foreach ($args as $arg) {
+        if (\in_array('--help', $args, true) || \in_array('-h', $args, true)) {
+            return $this->help();
+        }
+
+        for ($i = 0; $i < \count($args); ++$i) {
+            $arg = $args[$i];
+
             if (\preg_match('/^--(psalm|format|config|jobs)=(.+)$/', $arg, $match) === 1) {
                 $options[$match[1]] = $match[2];
+            } elseif (\preg_match('/^--(psalm|format|config|jobs)$/', $arg, $match) === 1) {
+                // --option value
+                if (!isset($args[$i + 1])) {
+                    return $this->usageError(\sprintf('%s needs a value.', $arg));
+                }
+
+                $options[$match[1]] = $args[++$i];
             } elseif ($arg === '--local' || $arg === '--whole-suite') {
                 $options[\substr($arg, 2)] = '';
-            } elseif ($arg === '--help' || $arg === '-h') {
-                $operands = ['help'];
-
-                break;
             } elseif (\str_starts_with($arg, '-')) {
                 return $this->usageError(\sprintf('Unknown option %s.', $arg));
             } else {
@@ -89,11 +100,15 @@ final readonly class Cli
                 'migrate' => \count($operands) === 2
                     ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml', $this->psalm($options))
                     : $this->usageError('migrate takes a .phpt directory and a suite directory.'),
-                'help' => $this->help(),
                 default => $this->usageError($command === null ? 'No command given.' : \sprintf('Unknown command %s.', $command)),
             };
         } catch (\InvalidArgumentException $e) {
             return $this->usageError($e->getMessage());
+        } catch (\RuntimeException $e) {
+            // an unreadable fixture, a config that does not load: nothing was checked
+            \fwrite($this->err, 'psalm-tester: ' . $e->getMessage() . "\n");
+
+            return 255;
         }
     }
 
@@ -131,7 +146,7 @@ final readonly class Cli
             }
         }
 
-        $produced = (new PolyfillProducer($psalm, $this->cwd))->produceAll(\array_values($analysed), $jobs ?? self::cpus(), $leftOut);
+        $produced = (new PolyfillProducer($psalm, $this->cwd))->produceAll(\array_values($analysed), $jobs ?? \max(1, ProcessRunner::cpuCount()), $leftOut);
         $evidence = \array_combine(\array_keys($analysed), $produced);
         $runs = [];
 
@@ -174,8 +189,15 @@ final readonly class Cli
         }
 
         foreach ($paths as $path) {
-            $suite = Suite::containing($this->absolute($path));
-            $real = (string) \realpath($this->absolute($path));
+            $absolute = $this->absolute($path);
+
+            // a suite's psalm.xml selects the suite it is in, also when it links to a config elsewhere
+            if (\basename($absolute) === 'psalm.xml' && \is_dir(\dirname($absolute) . '/fixtures')) {
+                $absolute = \dirname($absolute);
+            }
+
+            $suite = Suite::containing($absolute);
+            $real = (string) \realpath($absolute);
             $selected = \array_filter($suite->fixtures, static fn(string $fixture): bool => $fixture === $real || \str_starts_with($fixture, $real . '/'));
 
             if ($real !== $suite->directory && $real !== $suite->config && $selected === []) {
@@ -200,7 +222,7 @@ final readonly class Cli
      * @param array<string, string> $sources
      * @return list<string>
      */
-    private function drift(Suite $suite, array $sources): array
+    public function drift(Suite $suite, array $sources): array
     {
         try {
             $now = Suite::load($suite->directory);
@@ -277,29 +299,6 @@ final readonly class Cli
         }
 
         return $psalm;
-    }
-
-    /**
-     * The number of CPU cores: NUMBER_OF_PROCESSORS on Windows, getconf on Linux and macOS, sysctl on BSDs.
-     *
-     * @return positive-int
-     */
-    private static function cpus(): int
-    {
-        $count = \getenv('NUMBER_OF_PROCESSORS');
-
-        if (\PHP_OS_FAMILY !== 'Windows') {
-            foreach (['getconf _NPROCESSORS_ONLN', 'sysctl -n hw.ncpu'] as $command) {
-                /** @psalm-suppress ForbiddenCode a read-only query of the core count */
-                $count = \trim((string) @\shell_exec($command . ' 2>/dev/null'));
-
-                if (\preg_match('/^[1-9]\d*$/', $count) === 1) {
-                    break;
-                }
-            }
-        }
-
-        return \is_string($count) && \preg_match('/^[1-9]\d*$/', $count) === 1 ? \max(1, (int) $count) : 1;
     }
 
     private function help(): int

@@ -14,6 +14,7 @@ use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
  * @psalm-import-type Marker from SourceIndex
  * @psalm-import-type Site from SourceIndex
  * @psalm-import-type Witness from Evidence
+ * @psalm-import-type Detail from FileResult
  */
 final readonly class Verifier
 {
@@ -21,7 +22,10 @@ final readonly class Verifier
      * Issue kinds whose report depends on code outside the analysed files (unused code, a class
      * nothing extends): a scoped run neither passes nor fails them.
      */
-    private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|Param|ReturnValue)|ClassMustBeFinal)$/';
+    /** The reason of every file of a suite whose run proved nothing; the report prints it once. */
+    public const NOTHING_PROVED = 'The suite run proved nothing, see the suite problem.';
+
+    private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|ReturnValue)|PossiblyUnusedParam|ClassMustBeFinal)$/';
 
     /**
      * @param string $root paths in messages are relative to it
@@ -55,6 +59,18 @@ final readonly class Verifier
             $problems[] = ['verdict' => Verdict::Fail, 'message' => $problem];
         }
 
+        $scoped = $suite->scope !== null;
+        $notChecked = [];
+
+        // a policy measures the whole project: a scoped run neither passes nor fails it
+        foreach ($evidence->policies as $policy) {
+            if ($scoped) {
+                $notChecked[] = 'a policy about the whole project: ' . $policy;
+            } else {
+                $problems[] = ['verdict' => Verdict::Fail, 'message' => $policy];
+            }
+        }
+
         foreach (\array_keys($evidence->witnesses) as $file) {
             if (!$failed && !$suite->contains($file)) {
                 $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('assertType() was analysed in %s, which is not a fixture or support file of this suite.', $this->relative($file))];
@@ -77,7 +93,6 @@ final readonly class Verifier
 
         $issuesByFile = [];
         $reportedTypes = [];
-        $scoped = $suite->scope !== null;
         /** @var array<string, int> $wholeSuite issues of kinds a scoped run cannot check, by type */
         $wholeSuite = [];
         /** @var list<ReportedIssue> $elsewhere issues a scoped run found outside its files */
@@ -137,11 +152,13 @@ final readonly class Verifier
             }
         }
 
+        if (!$positiveControl && $scoped) {
+            $positiveControl = self::controlOutsideScope($suite);
+        }
+
         if (!$positiveControl) {
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'No positive control: no fixture has an `// error:` marker or an assertType() call, so a rule that stopped running would still pass.'];
         }
-
-        $notChecked = [];
 
         if ($wholeSuite !== []) {
             \ksort($wholeSuite);
@@ -156,7 +173,37 @@ final readonly class Verifier
             $notChecked[] = \sprintf('%d %s outside the selected fixtures and support/ (first: %s)', \count($elsewhere), \count($elsewhere) === 1 ? 'issue' : 'issues', (string) \preg_replace('/\s*\R\s*/', ' ', $this->describe($elsewhere[0])));
         }
 
-        return new SuiteResult($suite, $evidence, $files, $problems, $notes, $notChecked);
+        $classified = [];
+
+        foreach ($evidence->issues ?? [] as $issue) {
+            if ($issue->type === VerifyPlugin::CARRIER) {
+                continue;
+            }
+
+            $classified[] = ['issue' => $issue, 'match' => match (true) {
+                $scoped && \preg_match(self::WHOLE_SUITE, $issue->type) === 1 => 'not_checked',
+                isset($files[$issue->file]) => \in_array($issue, $files[$issue->file]->unmatched, true) ? 'unexpected' : 'marker',
+                $scoped => 'not_checked',
+                default => 'outside',
+            }];
+        }
+
+        return new SuiteResult($suite, $evidence, $files, $problems, $notes, $notChecked, $classified);
+    }
+
+    /**
+     * Whether a fixture the scoped run left out has an expectation: the suite's positive control, read
+     * from the source alone.
+     */
+    private static function controlOutsideScope(Suite $suite): bool
+    {
+        foreach (Suite::load($suite->directory)->fixtures as $fixture) {
+            if (!\in_array($fixture, $suite->fixtures, true) && SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -211,18 +258,19 @@ final readonly class Verifier
         $unchecked = [];
         $failures = [];
         $notes = [];
+        $details = [];
 
         if ($evidence->failure !== null) {
-            $unchecked[] = 'The suite run proved nothing, see the suite problem.';
+            self::reason($unchecked, $details, 'nothing_proved', null, self::NOTHING_PROVED);
         } elseif (!isset($evidence->completed[$file])) {
             $parseErrors = \array_filter($issues, static fn(ReportedIssue $issue): bool => $issue->type === 'ParseError');
-            $unchecked[] = $parseErrors !== []
-                ? \sprintf('%s: Psalm could not parse this file, so it analysed none of it.', $this->relative($file))
-                : \sprintf('%s: Psalm did not analyse this file as a project file (excluded by ignoreFiles, outside projectFiles, a crash or a lost worker).', $this->relative($file));
+            $parseErrors !== []
+                ? self::reason($unchecked, $details, 'not_parsed', null, \sprintf('%s: Psalm could not parse this file, so it analysed none of it.', $this->relative($file)))
+                : self::reason($unchecked, $details, 'not_analysed', null, \sprintf('%s: Psalm did not analyse this file as a project file (excluded by ignoreFiles, outside projectFiles, a crash or a lost worker).', $this->relative($file)));
         }
 
         foreach ($index->malformed as $malformed) {
-            $failures[] = \sprintf('%s: malformed marker `%s`: %s.', $at($malformed['line']), \trim($malformed['comment']), $malformed['problem']);
+            self::reason($failures, $details, 'malformed_marker', $malformed['line'], \sprintf('%s: malformed marker `%s`: %s.', $at($malformed['line']), \trim($malformed['comment']), $malformed['problem']), ['comment' => \trim($malformed['comment']), 'problem' => $malformed['problem']]);
         }
 
         foreach ($support ? $index->requirements : [] as $requirement) {
@@ -232,31 +280,31 @@ final readonly class Verifier
         if ($evidence->failure === null && isset($evidence->completed[$file])) {
             foreach ($index->sites as $site) {
                 if (isset($evidence->unconfirmed[$file][$site['offset']])) {
-                    $unchecked[] = \sprintf(
+                    self::reason($unchecked, $details, 'assert_type_unconfirmed', $site['line'], \sprintf(
                         '%s: assertType() was analysed in a pass Psalm records (a loop), but no witness from that pass came back%s.',
                         $at($site['line']),
                         $reportsInfo ? '' : '; psalm.xml sets reportInfo="false", which drops it: remove it',
-                    );
+                    ));
 
                     continue;
                 }
 
-                $this->checkSite($site, $evidence->witnesses[$file][$site['offset']] ?? [], $at, $reportsInfo, $unchecked, $failures);
+                $this->checkSite($site, $evidence->witnesses[$file][$site['offset']] ?? [], $at, $reportsInfo, $unchecked, $failures, $details);
             }
         }
 
         foreach ($index->strings as $line) {
-            $failures[] = \sprintf('%s: Psalm\\Testing\\assertType named in a string checks nothing (Psalm may not analyse such a call): call it by name.', $at($line));
+            self::reason($failures, $details, 'assert_type_in_string', $line, \sprintf('%s: Psalm\\Testing\\assertType named in a string checks nothing (Psalm may not analyse such a call): call it by name.', $at($line)));
         }
 
         $sites = \array_column($index->sites, 'offset', 'offset');
 
         foreach ($evidence->failure === null ? $evidence->witnesses[$file] ?? [] : [] as $offset => $witnesses) {
             if (!isset($sites[$offset])) {
-                $failures[] = \sprintf(
+                self::reason($failures, $details, 'assert_type_unreadable_call', $witnesses[0]['line'], \sprintf(
                     '%s: assertType() was analysed in a call psalm-tester cannot read from the source (a string or first-class callable, or a name it cannot resolve), so it checks nothing: call it by name, assertType() or \\Psalm\\Testing\\assertType().',
                     $at($witnesses[0]['line']),
-                );
+                ));
             }
         }
 
@@ -264,16 +312,16 @@ final readonly class Verifier
 
         foreach ($index->markers as $marker) {
             if ($marker['type'] === SourceIndex::PLACEHOLDER) {
-                $failures[] = \sprintf('%s: `// error: ?` is a placeholder: run psalm-tester bless.', $at($marker['line']));
+                self::reason($failures, $details, 'placeholder_marker', $marker['line'], \sprintf('%s: `// error: ?` is a placeholder: run psalm-tester bless.', $at($marker['line'])));
             } elseif ($scoped && \preg_match(self::WHOLE_SUITE, $marker['type']) === 1) {
-                $unchecked[] = \sprintf('%s: expected %s, a kind of issue that needs the whole suite: run it with --whole-suite.', $at($marker['line']), $marker['type']);
+                self::reason($unchecked, $details, 'whole_suite_marker', $marker['line'], \sprintf('%s: expected %s, a kind of issue that needs the whole suite: run it with --whole-suite.', $at($marker['line']), $marker['type']), ['type' => $marker['type'], 'text' => $marker['text']]);
             } else {
                 $markers[] = $marker;
             }
         }
 
         if ($evidence->issues === null) {
-            return new FileResult($file, $support, $index, $unchecked, $failures, $notes, []);
+            return new FileResult($file, $support, $index, $unchecked, $failures, $notes, [], [], null, $details);
         }
 
         $matched = self::match($markers, $issues);
@@ -283,7 +331,7 @@ final readonly class Verifier
         foreach ($markers as $i => $marker) {
             if (!isset($matched['markers'][$i])) {
                 $missing[] = ['line' => $marker['line'], 'type' => $marker['type'], 'text' => $marker['text']];
-                $failures[] = \sprintf(
+                self::reason($failures, $details, 'missing_issue', $marker['line'], \sprintf(
                     '%s: expected %s%s, Psalm reported none here%s.',
                     $at($marker['line']),
                     $marker['type'],
@@ -291,7 +339,7 @@ final readonly class Verifier
                     !\class_exists('Psalm\Issue\\' . $marker['type']) && !isset($reportedTypes[$marker['type']])
                         ? ' (not a core issue type and never reported in this run)'
                         : '',
-                );
+                ), ['type' => $marker['type'], 'text' => $marker['text']]);
             }
         }
 
@@ -301,15 +349,31 @@ final readonly class Verifier
             }
 
             $unmatched[] = $issue;
+            $extra = ['column' => $issue->column, 'type' => $issue->type, 'issue_message' => $issue->message];
 
             if ($issue->isError) {
-                $failures[] = \sprintf('%s:%d: unexpected %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
+                self::reason($failures, $details, 'unexpected_issue', $issue->line, \sprintf('%s:%d: unexpected %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message), $extra);
             } else {
-                $notes[] = \sprintf('%s:%d: unexpected info (does not fail) %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message);
+                self::reason($notes, $details, 'unexpected_info', $issue->line, \sprintf('%s:%d: unexpected info (does not fail) %s: %s', $this->relative($issue->file), $issue->line, $issue->type, $issue->message), $extra);
             }
         }
 
-        return new FileResult($file, $support, $index, $unchecked, $failures, $notes, $unmatched, $missing);
+        return new FileResult($file, $support, $index, $unchecked, $failures, $notes, $unmatched, $missing, null, $details);
+    }
+
+    /**
+     * Adds a reason to its list ($unchecked, $failures or $notes) and, structured, to $details.
+     *
+     * @param list<string> $list
+     * @param list<Detail> $details
+     * @param array<string, mixed> $extra
+     * @param-out list<string> $list
+     * @param-out list<Detail> $details
+     */
+    private static function reason(array &$list, array &$details, string $kind, ?int $line, string $message, array $extra = []): void
+    {
+        $list[] = $message;
+        $details[] = ['kind' => $kind, 'line' => $line, 'message' => $message] + $extra;
     }
 
     /**
@@ -318,15 +382,17 @@ final readonly class Verifier
      * @param \Closure(int): string $at
      * @param list<string> $unchecked
      * @param list<string> $failures
+     * @param list<Detail> $details
      * @param-out list<string> $unchecked
      * @param-out list<string> $failures
+     * @param-out list<Detail> $details
      */
-    private function checkSite(array $site, array $witnesses, \Closure $at, bool $reportsInfo, array &$unchecked, array &$failures): void
+    private function checkSite(array $site, array $witnesses, \Closure $at, bool $reportsInfo, array &$unchecked, array &$failures, array &$details): void
     {
         if ($witnesses === []) {
-            $unchecked[] = $reportsInfo
+            self::reason($unchecked, $details, 'assert_type_not_analysed', $site['line'], $reportsInfo
                 ? \sprintf('%s: assertType() was never analysed (unreachable code or a scope Psalm skipped).', $at($site['line']))
-                : \sprintf('%s: assertType() left no witness; psalm.xml sets reportInfo="false", which drops the witnesses of calls inside loops and other passes Psalm records: remove it.', $at($site['line']));
+                : \sprintf('%s: assertType() left no witness; psalm.xml sets reportInfo="false", which drops the witnesses of calls inside loops and other passes Psalm records: remove it.', $at($site['line'])));
 
             return;
         }
@@ -338,10 +404,10 @@ final readonly class Verifier
         }
 
         if (\count($distinct) > 1) {
-            $failures[] = \sprintf('%s: assertType() was analysed %d times with different results: %s.', $at($site['line']), \count($witnesses), \implode(', ', \array_map(
+            self::reason($failures, $details, 'assert_type_conflict', $site['line'], \sprintf('%s: assertType() was analysed %d times with different results: %s.', $at($site['line']), \count($witnesses), \implode(', ', \array_map(
                 static fn(array $witness): string => 'actual ' . $witness['actual'],
                 \array_values($distinct),
-            )));
+            ))), ['actual' => \array_values(\array_map(static fn(array $witness): string => $witness['actual'], $distinct))]);
 
             return;
         }
@@ -355,7 +421,11 @@ final readonly class Verifier
         };
 
         if ($failure !== null) {
-            $failures[] = \sprintf('%s: assertType(): %s.', $at($site['line']), $failure);
+            self::reason($failures, $details, 'assert_type', $site['line'], \sprintf('%s: assertType(): %s.', $at($site['line']), $failure), [
+                'verdict' => $witness['verdict'],
+                'expected' => $witness['expected'],
+                'actual' => $witness['actual'],
+            ]);
         }
     }
 

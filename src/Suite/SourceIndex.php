@@ -198,7 +198,8 @@ final readonly class SourceIndex
      */
     public static function markerText(string $message): string
     {
-        $parts = \preg_split('/\R|\?>/', $message) ?: [];
+        // CR and LF only: a byte-mode \R also matches 0x85, which is inside UTF-8 characters (Å is C3 85)
+        $parts = \preg_split('/\r\n|\r|\n|\?>/', $message) ?: [];
         \usort($parts, static fn(string $a, string $b): int => \strlen(\trim($b)) <=> \strlen(\trim($a)));
 
         return \trim($parts[0] ?? '');

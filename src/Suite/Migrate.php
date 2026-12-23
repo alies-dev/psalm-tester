@@ -143,7 +143,7 @@ final readonly class Migrate
             }
 
             $converted = \array_filter(\array_intersect_key($group['fixtures'], $written), static fn(array $fixture): bool => $fixture['converted'] !== null);
-            $removed = $this->verifyConversions($dir, $converted, $written, $psalm, $skipped);
+            $removed = $this->verifyConversions($dir, $converted, \array_intersect_key($group['fixtures'], $written), $psalm, $skipped);
             $convertedCount += \count(\array_diff_key($converted, $removed));
             $deleted = \count($removed);
 
@@ -642,10 +642,13 @@ final readonly class Migrate
      * fixtures go and the rest runs again, unconverted. A baseline left unchecked converts nothing.
      *
      * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
-     * @param array<string, true> $written every fixture migrate wrote into this suite
+     * A fixture whose bytes are no longer the ones migrate wrote is neither replaced nor removed: it
+     * is left as it is and not counted.
+     *
+     * @param array<string, Fixture> $written every fixture migrate wrote into this suite
      * @param array<string, list<string>> $skipped
      * @param-out array<string, list<string>> $skipped
-     * @return array<string, true> the fixtures removed again
+     * @return array<string, true> the fixtures removed again or left as they are
      */
     private function verifyConversions(string $dir, array $converted, array $written, string $psalm, array &$skipped): array
     {
@@ -655,10 +658,17 @@ final readonly class Migrate
 
         $path = static fn(string $relative): string => $dir . '/fixtures/' . \substr($relative, 0, -5) . '.php';
         $removed = [];
+        // the bytes migrate last wrote to each fixture
+        $expected = \array_map(static fn(array $fixture): string => $fixture['code'], $written);
         /** @param array<string, mixed> $fixtures */
-        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped): void {
+        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped, &$expected): void {
             foreach (\array_keys($fixtures) as $relative) {
-                self::remove($path($relative), $dir);
+                if (@\file_get_contents($path($relative)) !== ($expected[$relative] ?? null)) {
+                    $reason = 'the fixture changed after migrate wrote it, so it is left as it is and not counted';
+                } else {
+                    self::remove($path($relative), $dir);
+                }
+
                 $removed[$relative] = true;
                 $skipped[$reason][] = $relative;
             }
@@ -685,9 +695,15 @@ final readonly class Migrate
             }
 
             foreach ($converted as $relative => $fixture) {
+                if (@\file_get_contents($path($relative)) !== $expected[$relative]) {
+                    throw new \RuntimeException(\sprintf('fixtures/%s.php changed after migrate wrote it', \substr($relative, 0, -5)));
+                }
+
                 if (@\file_put_contents($path($relative), (string) $fixture['converted']) !== \strlen((string) $fixture['converted'])) {
                     throw new \RuntimeException('a converted fixture could not be written');
                 }
+
+                $expected[$relative] = (string) $fixture['converted'];
             }
 
             $kept = $written;
@@ -751,6 +767,12 @@ final readonly class Migrate
         $sources = $suite->snapshot();
         $skipped = Requirements::skipped($suite, $sources, $psalm, $this->cwd);
         $evidence = \is_string($skipped) ? new Evidence($skipped) : (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1, [\array_keys($skipped)])[0];
+        // the same check as run: a run is about the bytes it read, so no verdict comes from a changed suite
+        $drift = (new Cli($this->cwd, $this->out, $this->out))->drift($suite, $sources);
+
+        if ($drift !== []) {
+            throw new \RuntimeException(\implode('; ', $drift) . ' while Psalm analysed the suite');
+        }
 
         return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], \is_string($skipped) ? [] : $skipped);
     }
@@ -1062,6 +1084,28 @@ final readonly class Migrate
         $dom = new \DOMDocument();
         $dom->preserveWhiteSpace = true;
         $dom->load($config);
+
+        // the suite's config lives elsewhere, where relative includes would not resolve; Psalm reads paths
+        // in included elements from the config's directory, so they are rebased with the rest below
+        if ($dom->getElementsByTagNameNS('http://www.w3.org/2001/XInclude', 'include')->length > 0) {
+            $internalErrors = \libxml_use_internal_errors(true);
+            \libxml_clear_errors();
+
+            try {
+                // 1 << 18 is libxml's XML_PARSE_NOBASEFIX, which PHP does not name: no xml:base is added
+                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | 1 << 18);
+
+                foreach (\libxml_get_errors() as $error) {
+                    if ($error->level >= \LIBXML_ERR_ERROR) {
+                        throw new \RuntimeException(\sprintf('The XIncludes of %s do not expand: %s', $config, \trim($error->message)));
+                    }
+                }
+            } finally {
+                \libxml_clear_errors();
+                \libxml_use_internal_errors($internalErrors);
+            }
+        }
+
         $root = $dom->documentElement ?? throw new \RuntimeException(\sprintf('%s has no root element.', $config));
         // With resolveFromConfigFile off Psalm read the config's paths from the directory 0.4 ran
         // in; the suite's config resolves every path from its own directory.

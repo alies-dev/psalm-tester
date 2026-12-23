@@ -16,6 +16,7 @@ declare(strict_types=1);
 //                 as Psalm versions with issue groups do for a repeated occurrence
 //   edit-after    rewrites assertType('42' as assertType('43' (same offsets) once Psalm is done
 //   exit2         turns a clean exit into exit code 2 with only a stderr reason, as minTypeCoverage does
+//   severity      reports every error with the severity "ERROR"
 
 $args = \array_slice($argv, 1);
 $env = \getenv();
@@ -38,8 +39,14 @@ if ($tamper === 'no-polyfill') {
     $env['PSALM_TESTER_NONCE'] = 'another-invocation';
 }
 
-$process = \proc_open([\PHP_BINARY, \dirname(__DIR__, 2) . '/vendor/bin/psalm', ...$args], [0 => \STDIN, 1 => \STDOUT, 2 => \STDERR], $pipes, null, $env);
+$output = \tmpfile();
+$process = \proc_open([\PHP_BINARY, \dirname(__DIR__, 2) . '/vendor/bin/psalm', ...$args], [0 => \STDIN, 1 => $tamper === 'severity' && $output !== false ? $output : \STDOUT, 2 => \STDERR], $pipes, null, $env);
 $exitCode = \is_resource($process) ? \proc_close($process) : 1;
+
+if ($tamper === 'severity' && $output !== false) {
+    \rewind($output);
+    echo \str_replace('"severity":"error"', '"severity":"ERROR"', (string) \stream_get_contents($output));
+}
 $receiptPath = (string) \getenv('PSALM_TESTER_RECEIPT');
 /** @var array<string, mixed> $receipt */
 $receipt = \is_file($receiptPath) ? \json_decode((string) \file_get_contents($receiptPath), true) : [];

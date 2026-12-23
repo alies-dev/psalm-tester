@@ -8,6 +8,7 @@ namespace AliesDev\PsalmTester\Suite;
  * The verdict of one fixture or support file, with the reasons behind it.
  *
  * @internal
+ * @psalm-type Detail = array{kind: string, line: ?int, message: string, ...}
  */
 final readonly class FileResult
 {
@@ -18,6 +19,7 @@ final readonly class FileResult
      * @param list<ReportedIssue> $unmatched issues no marker took
      * @param list<array{line: int, type: string, text: ?string}> $missing markers no issue took
      * @param ?string $skipped why the fixture was not analysed: a `requires` directive that does not hold
+     * @param list<Detail> $details every reason above, structured: its kind, line and prose, and fields of its kind
      */
     public function __construct(
         public string $file,
@@ -29,6 +31,7 @@ final readonly class FileResult
         public array $unmatched,
         public array $missing = [],
         public ?string $skipped = null,
+        public array $details = [],
     ) {}
 
     public function verdict(): Verdict

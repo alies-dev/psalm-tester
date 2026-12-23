@@ -132,5 +132,19 @@ final class SourceIndexTest extends TestCase
     public function testMarkerTextDropsWhatAPhpCommentCannotHold(): void
     {
         self::assertSame('second part, the longest', SourceIndex::markerText("short\nsecond part, the longest ?> end"));
+        self::assertSame('first, the longest', SourceIndex::markerText("first, the longest\r\nshort\rx"));
+    }
+
+    public function testMarkerTextKeepsUtf8Whole(): void
+    {
+        // Å is C3 85, and 0x85 is NEL, a line break to a byte-mode \R
+        $text = SourceIndex::markerText('Bad Åland value');
+
+        self::assertSame('Bad Åland value', $text);
+        self::assertSame(1, \preg_match('//u', $text), 'valid UTF-8');
+        self::assertSame([['type' => 'PluginIssue', 'text' => $text]], \array_map(
+            static fn(array $marker): array => ['type' => $marker['type'], 'text' => $marker['text']],
+            SourceIndex::fromContents("<?php\nfoo(); // error: PluginIssue \"" . $text . "\"\n")->markers,
+        ));
     }
 }
