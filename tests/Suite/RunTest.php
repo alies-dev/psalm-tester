@@ -250,6 +250,8 @@ final class RunTest extends SuiteTestCase
 
         yield 'a polyfill Psalm cannot autoload' => ['unloadable', [], 255, 'Psalm could not load the polyfill plugin AliesDev\PsalmTester\Polyfill\EntryPoint: install this psalm-tester in the project'];
 
+        yield 'an issue of an unknown severity' => ['severity', [], 255, 'with the severity "ERROR", which is neither error nor info, so its report cannot be read.'];
+
         yield 'a receipt of another invocation' => ['nonce', [], 255, 'The receipt belongs to another invocation.'];
 
         yield 'a receipt of another schema' => ['schema', [], 255, 'The receipt is not one this psalm-tester reads: schema 99'];

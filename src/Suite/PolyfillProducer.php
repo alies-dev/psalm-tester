@@ -493,6 +493,7 @@ final readonly class PolyfillProducer implements Producer
     /**
      * @param array<string, list<array{type: string, column_from: int, line_from: int, message: string, file_path: string, ...}>> $byFile
      * @return list<ReportedIssue>
+     * @throws \UnexpectedValueException for a severity other than error or info: the report is not one this reads
      */
     private static function issues(array $byFile, ConfigCopy $config): array
     {
@@ -500,8 +501,15 @@ final readonly class PolyfillProducer implements Producer
 
         foreach ($byFile as $file => $errors) {
             foreach ($errors as $error) {
+                /** @var mixed $severity */
+                $severity = $error['severity'] ?? null;
+
+                if ($severity !== 'error' && $severity !== 'info') {
+                    throw new \UnexpectedValueException(\sprintf('Psalm reported %s at %s:%d with the severity %s, which is neither error nor info, so its report cannot be read.', $error['type'], $file, $error['line_from'], (string) \json_encode($severity)));
+                }
+
                 [$at, $line] = $config->locate($file, $error['line_from']);
-                $issues[] = new ReportedIssue($at, $line, $error['column_from'], $error['type'], $error['message'], ($error['severity'] ?? 'error') === 'error');
+                $issues[] = new ReportedIssue($at, $line, $error['column_from'], $error['type'], $error['message'], $severity === 'error');
             }
         }
 
