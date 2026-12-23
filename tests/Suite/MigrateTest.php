@@ -129,6 +129,29 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
     }
 
+    public function testAGroupWhoseDirectoryGotAnotherConfigIsNotWritten(): void
+    {
+        $dir = $this->scratchDir();
+        $config = (string) \file_get_contents(self::EXAMPLE . '/psalm.xml');
+        \mkdir($dir . '/a');
+        \mkdir($dir . '/b');
+        \mkdir($dir . '/phpt');
+        \mkdir($dir . '/out/default-psalm', 0777, true);
+        // two names of one directory: the second group finds the first group's config there
+        \symlink($dir . '/out/default-psalm', $dir . '/out/default-psalm-2');
+        \file_put_contents($dir . '/a/psalm.xml', $config);
+        \file_put_contents($dir . '/b/psalm.xml', \str_replace('errorLevel="1"', 'errorLevel="8"', $config));
+        \file_put_contents($dir . '/phpt/A.phpt', "--ARGS--\n--config={$dir}/a/psalm.xml\n--FILE--\n<?php\n--EXPECT--\n");
+        \file_put_contents($dir . '/phpt/B.phpt', "--ARGS--\n--config={$dir}/b/psalm.xml\n--FILE--\n<?php\n--EXPECT--\n");
+
+        [$exitCode, $out] = self::cli(['migrate', $dir . '/phpt', $dir . '/out/default']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString(\sprintf("Not migrated, %s/out/default-psalm-2/psalm.xml changed after migrate chose it and is not the config these fixtures ran with (1):\n  B.phpt\n", $dir), $out);
+        self::assertFileDoesNotExist($dir . '/out/default-psalm/fixtures/B.php');
+        self::assertStringContainsString('errorLevel="1"', (string) \file_get_contents($dir . '/out/default-psalm/psalm.xml'));
+    }
+
     public function testAConfigWithXIncludesMigratesIntoASuiteThatLoads(): void
     {
         $dir = $this->scratchDir();

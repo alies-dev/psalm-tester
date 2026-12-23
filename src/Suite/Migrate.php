@@ -89,6 +89,14 @@ final readonly class Migrate
             $group = $groups[$key];
             $createdConfig = !\file_exists($dir . '/psalm.xml');
 
+            // the config may have appeared or changed since the directory was chosen (another group
+            // wrote it through another path to the same directory, or someone else did)
+            if (!$createdConfig && @\file_get_contents($dir . '/psalm.xml') !== $config) {
+                $skipped[\sprintf('%s/psalm.xml changed after migrate chose it and is not the config these fixtures ran with', $dir)] = \array_keys($group['fixtures']);
+
+                continue;
+            }
+
             if ($createdConfig && ((!\is_dir($dir) && !@\mkdir($dir, 0777, true) && !\is_dir($dir)) || @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config))) {
                 $failures[] = \sprintf('Failed to write %s/psalm.xml, so its %d fixtures were not written.', $dir, \count($group['fixtures']));
 
