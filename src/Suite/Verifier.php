@@ -271,14 +271,16 @@ final readonly class Verifier
         }
 
         if ($evidence->issues === null) {
-            return new FileResult($file, $support, $index, $unchecked, $failures, $notes, [], $details);
+            return new FileResult($file, $support, $index, $unchecked, $failures, $notes, [], [], $details);
         }
 
         $matched = self::match($markers, $issues);
         $unmatched = [];
+        $missing = [];
 
         foreach ($markers as $i => $marker) {
             if (!isset($matched['markers'][$i])) {
+                $missing[] = ['line' => $marker['line'], 'type' => $marker['type'], 'text' => $marker['text']];
                 self::reason($failures, $details, 'missing_issue', $marker['line'], \sprintf(
                     '%s: expected %s%s, Psalm reported none here%s.',
                     $at($marker['line']),
@@ -306,7 +308,7 @@ final readonly class Verifier
             }
         }
 
-        return new FileResult($file, $support, $index, $unchecked, $failures, $notes, $unmatched, $details);
+        return new FileResult($file, $support, $index, $unchecked, $failures, $notes, $unmatched, $missing, $details);
     }
 
     /**

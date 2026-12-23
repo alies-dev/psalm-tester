@@ -366,9 +366,31 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   `--ARGS--` gets its own suite, `SUITE_DIR-<config name>`, numbered from `-2` when the name is taken. The suite's
   `psalm.xml` is that config with paths rebased to the suite (also from a config with
   `resolveFromConfigFile="false"`), `projectFiles` set to `fixtures/` and `findUnusedCode` off unless the config sets
-  it. Fixtures with `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue `on line %d`,
-  an issue on a line no marker can address (inside a string, a comment or inline HTML) or output that is not an
-  issue line are listed and left out.
+  it. Fixtures with `--SKIPIF--`, `--XFAIL--`, `--CONFLICTS--`, other or unparsable `--ARGS--`, an issue on a line no
+  marker can address (inside a string, a comment or inline HTML) or output that is not an issue line are listed and
+  left out.
+
+  Two conversions take evidence from Psalm (`--psalm=PATH` picks the binary). Fixtures with `--EXPECTF--` or a
+  `@psalm-check-type` docblock first run the way 0.4 ran them; one that does not pass there, or whose run reports another
+  number of issues than it expects (a `%a` or `%A` absorbed some), is left out. An issue `on line %d` gets the line of
+  the one issue of that run with its type and a matching message; none or several, and the fixture is left out. Each
+  `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `assertType('T', $x);` where Psalm checks
+  the tag (after the statement the docblock belongs to, a function declaration included; at the docblock before a
+  `return` or `throw` and at the end of a block), on a line of its own at the statement's indentation (on the
+  statement's line only when code follows there); the docblock's lines go. The calls import the function with
+  `use function Psalm\Testing\assertType;` on a line of its own after the file's header (its `use` statements, or its
+  `namespace`, `declare` or opening tag) when nothing else is on the header's last line and no call comes before it;
+  otherwise (code on that line, a braced or second namespace, a `use` after code, a local `assertType` or an
+  unqualified call to one) they name it in full. Markers follow their lines. Migrate then runs the new
+  suite as written and again with the converted fixtures, until no more fixtures go: a converted fixture stays only
+  if every call it got passes, as its tag did, and it gets no issue and misses no expected one the unconverted
+  fixture did not; a fixture that gets worse once others went (it used their declarations) goes too. A run that
+  leaves the suite as a whole unchecked converts nothing: the converted fixtures go and the rest runs again. Plain `@psalm-check-type` only checks containment, so it often fails
+  that test and is listed. Also listed: tags on class members or clauses such as `else` and `catch` (ignored by Psalm) or on expressions, docblocks with
+  other content, tags in a control structure body without braces, before a `return` or `throw` whose expression
+  assigns or calls, on a fetch `assertType()` cannot take, or that the original expects to fail. The results depend
+  on where the suite runs: run `migrate` in an environment where that suite can run (`COMPOSER`, the application's
+  bootstrap and the like).
 
 ### JSON report
 

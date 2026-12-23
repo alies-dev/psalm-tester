@@ -18,7 +18,7 @@ final readonly class Cli
         Usage:
           psalm-tester run [--psalm=PATH] [--format=text|json] [--jobs=N] [--whole-suite] [--verbose] [PATH ...]
           psalm-tester bless [--psalm=PATH] [--local] FIXTURE ...
-          psalm-tester migrate [--config=PSALM_XML] PHPT_DIR SUITE_DIR
+          psalm-tester migrate [--config=PSALM_XML] [--psalm=PATH] PHPT_DIR SUITE_DIR
 
         run      Analyses each suite (default: tests/psalm/*/psalm.xml) once, --jobs suites at a time
                  (default: the number of CPU cores). A fixture or a directory inside fixtures/ is a
@@ -88,7 +88,7 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
-        $allowed = $command === null ? [] : ['run' => ['psalm', 'format', 'jobs', 'whole-suite', 'verbose'], 'bless' => ['psalm', 'local'], 'migrate' => ['config']][$command] ?? [];
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format', 'jobs', 'whole-suite', 'verbose'], 'bless' => ['psalm', 'local'], 'migrate' => ['config', 'psalm']][$command] ?? [];
 
         foreach (\array_keys($options) as $option) {
             if (!\in_array($option, $allowed, true)) {
@@ -101,7 +101,7 @@ final readonly class Cli
                 'run' => $this->runSuites($options, $operands),
                 'bless' => (new Bless($this, $this->out, $this->err))->bless($this->psalm($options), $operands, isset($options['local'])),
                 'migrate' => \count($operands) === 2
-                    ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml')
+                    ? (new Migrate($this->cwd, $this->out))->migrate($operands[0], $operands[1], $options['config'] ?? \dirname(__DIR__) . '/psalm.xml', $this->psalm($options))
                     : $this->usageError('migrate takes a .phpt directory and a suite directory.'),
                 default => $this->usageError($command === null ? 'No command given.' : \sprintf('Unknown command %s.', $command)),
             };
@@ -205,7 +205,7 @@ final readonly class Cli
      * @param array<string, string> $sources
      * @return list<string>
      */
-    private function drift(Suite $suite, array $sources): array
+    public function drift(Suite $suite, array $sources): array
     {
         try {
             $now = Suite::load($suite->directory);

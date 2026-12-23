@@ -17,6 +17,7 @@ final readonly class FileResult
      * @param list<string> $failures mismatches
      * @param list<string> $notes unexpected infos, shown without failing
      * @param list<ReportedIssue> $unmatched issues no marker took
+     * @param list<array{line: int, type: string, text: ?string}> $missing markers no issue took
      * @param list<Detail> $details every reason above, structured: its kind, line and prose, and fields of its kind
      */
     public function __construct(
@@ -27,6 +28,7 @@ final readonly class FileResult
         public array $failures,
         public array $notes,
         public array $unmatched,
+        public array $missing = [],
         public array $details = [],
     ) {}
 

@@ -25,11 +25,14 @@ All notable changes to this project are documented here. The format follows
 - `run` sums up errors outside the suite's files in one line per issue type and place (Composer package or top-level
   directory), at most ten; `--format=json` keeps every issue. Failures read `path:line: ...`.
 - `bless` refuses under a known CI provider; where only `CI` is set (agent harnesses set it), `bless --local` runs.
+- `migrate` resolves issues expected `on line %d` from a run of the original `.phpt` and converts
+  `@psalm-check-type` tags into `assertType()` calls when the migrated suite gives them the same verdict.
 
 ### Changed
 
-- `ext-dom`, `ext-libxml`, `ext-simplexml` and `ext-tokenizer` are now required; `ext-pcntl` is suggested (an
-  interrupted run removes its files). The `.phpt` API of 0.4 is unchanged. Suites are not supported on Windows yet.
+- `ext-dom`, `ext-libxml`, `ext-simplexml`, `ext-tokenizer` and `nikic/php-parser` (already required by Psalm) are now
+  required; `ext-pcntl` is suggested (an interrupted run removes its files). The `.phpt` API of 0.4 is unchanged.
+  Suites are not supported on Windows yet.
 
 ## [0.4.0] (2026-09-30)
 
