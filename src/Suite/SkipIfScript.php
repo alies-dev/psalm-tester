@@ -45,6 +45,9 @@ final class SkipIfScript
     /** Whether the script has included the project's autoloader: 0.4 ran it without the project otherwise. */
     private bool $bootstrapped = false;
 
+    /** @var list<string> packages the condition being read has found installed, on the way to the current expression */
+    private array $installed = [];
+
     private function __construct(
         private readonly ProjectRuntime $runtime,
         private readonly string $cwd,
@@ -107,7 +110,26 @@ final class SkipIfScript
     {
         $skip = ['const', false];
         $returns = [];
+        $installed = $this->installed;
 
+        try {
+            return $this->executeStatements($statements, $reach, $variables, $class, $depth, $skip, $returns);
+        } finally {
+            $this->installed = $installed;
+        }
+    }
+
+    /**
+     * @param list<Stmt> $statements
+     * @param Formula $reach
+     * @param array<string, string> $variables
+     * @param Formula $skip
+     * @param list<array{Formula, Formula}> $returns
+     * @return array{Formula, Formula, list<array{Formula, Formula}>}
+     * @throws \DomainException
+     */
+    private function executeStatements(array $statements, array $reach, array $variables, ?string $class, int $depth, array $skip, array $returns): array
+    {
         foreach ($statements as $statement) {
             if ($statement instanceof Stmt\Nop || ($statement instanceof Stmt\InlineHTML && \trim($statement->value) === '')) {
                 continue;
@@ -163,6 +185,13 @@ final class SkipIfScript
                 $returns = [...$returns, ...$thenReturns];
                 $reach = self::or($thenFall, self::and($reach, ['not', $condition]));
 
+                // after `if (!isInstalled('p')) { return; }` the rest runs with the package installed
+                $guard = $thenFall === ['const', false] ? $this->installedBy($statement->cond, false, $variables, $class, $depth) : null;
+
+                if ($guard !== null) {
+                    $this->installed[] = $guard;
+                }
+
                 continue;
             }
 
@@ -188,9 +217,22 @@ final class SkipIfScript
         }
 
         if ($expr instanceof Expr\BinaryOp\BooleanAnd || $expr instanceof Expr\BinaryOp\LogicalAnd || $expr instanceof Expr\BinaryOp\BooleanOr || $expr instanceof Expr\BinaryOp\LogicalOr) {
-            [$left, $leftEffect] = $this->evaluate($expr->left, $variables, $class, $depth);
-            [$right, $rightEffect] = $this->evaluate($expr->right, $variables, $class, $depth);
             $and = $expr instanceof Expr\BinaryOp\BooleanAnd || $expr instanceof Expr\BinaryOp\LogicalAnd;
+            [$left, $leftEffect] = $this->evaluate($expr->left, $variables, $class, $depth);
+            // the right side runs only when the left one does not decide: after `isInstalled(p) &&` or
+            // `!isInstalled(p) ||`, the package is installed there
+            $guard = $this->installedBy($expr->left, $and, $variables, $class, $depth);
+            $installed = $this->installed;
+
+            if ($guard !== null) {
+                $this->installed[] = $guard;
+            }
+
+            try {
+                [$right, $rightEffect] = $this->evaluate($expr->right, $variables, $class, $depth);
+            } finally {
+                $this->installed = $installed;
+            }
 
             // the right side runs only when the left one does not decide
             return [
@@ -204,36 +246,47 @@ final class SkipIfScript
         }
 
         if ($expr instanceof Expr\FuncCall && $expr->name instanceof Node\Name) {
-            $function = \ltrim($expr->name->toLowerString(), '\\');
-            $function = \substr((string) \strrchr('\\' . $function, '\\'), 1);
+            $function = self::builtin($expr->name);
             $arguments = $expr->getArgs();
+            $kind = match ($function) {
+                'class_exists' => 'class',
+                'interface_exists' => 'interface',
+                'trait_exists' => 'trait',
+                'enum_exists' => 'enum',
+                default => null,
+            };
 
-            if (\in_array($function, ['class_exists', 'interface_exists', 'trait_exists', 'enum_exists'], true) && \count($arguments) >= 1) {
+            if ($kind !== null) {
+                $bound = self::bind($arguments, [$kind, 'autoload'], (string) $function);
+
                 // without autoloading the answer depends on what ran before
-                if (isset($arguments[1]) && !self::isTrue($arguments[1]->value)) {
-                    throw new \DomainException(\sprintf('--SKIPIF-- calls %s() without autoloading', $function));
+                if (isset($bound['autoload']) && !self::isTrue($bound['autoload'])) {
+                    throw new \DomainException(\sprintf('--SKIPIF-- calls %s() without autoloading', (string) $function));
                 }
 
-                $name = \ltrim($this->string($arguments[0]->value, $variables, $class, $depth), '\\');
-
-                $kind = match ($function) {
-                    'interface_exists' => 'interface',
-                    'trait_exists' => 'trait',
-                    'enum_exists' => 'enum',
-                    default => 'class',
-                };
+                $name = \ltrim($this->string($bound[$kind] ?? throw new \DomainException(\sprintf('--SKIPIF-- calls %s() without a name', (string) $function)), $variables, $class, $depth), '\\');
 
                 return [$this->atom(['kind' => $kind, 'name' => $name, 'constraint' => null, 'single' => false]), $none];
             }
 
-            if ($function === 'version_compare' && \count($arguments) === 3 && $arguments[0]->value instanceof Expr\ClassConstFetch) {
+            if ($function === 'version_compare') {
+                $bound = self::bind($arguments, ['version1', 'version2', 'operator'], $function);
+
+                if (!isset($bound['version1'], $bound['version2'], $bound['operator']) || !$bound['version1'] instanceof Expr\ClassConstFetch) {
+                    throw new \DomainException('--SKIPIF-- calls version_compare() other than with a class constant, a version and an operator');
+                }
+
                 return [$this->atom($this->versionAtom(
-                    $arguments[0]->value,
-                    $this->string($arguments[1]->value, $variables, $class, $depth),
-                    $this->string($arguments[2]->value, $variables, $class, $depth),
+                    $bound['version1'],
+                    $this->string($bound['version2'], $variables, $class, $depth),
+                    $this->string($bound['operator'], $variables, $class, $depth),
                     $class,
                     $depth,
                 )), $none];
+            }
+
+            if ($function === null) {
+                throw new \DomainException(\sprintf('--SKIPIF-- calls %s(), which may not be the PHP function of that name', $expr->name->toString()));
             }
         }
 
@@ -242,21 +295,40 @@ final class SkipIfScript
             $method = $expr->name->toLowerString();
             $arguments = $expr->getArgs();
 
-            if ($target === InstalledVersions::class && $method === 'isinstalled' && $arguments !== []) {
-                if (isset($arguments[1]) && !self::isTrue($arguments[1]->value)) {
+            if ($target === InstalledVersions::class && $method === 'isinstalled') {
+                $bound = self::bind($arguments, ['packageName', 'includeDevRequirements'], 'InstalledVersions::isInstalled');
+
+                if (isset($bound['includeDevRequirements']) && !self::isTrue($bound['includeDevRequirements'])) {
                     throw new \DomainException('--SKIPIF-- calls InstalledVersions::isInstalled() without development packages');
                 }
 
-                return [$this->atom(['kind' => 'package', 'name' => $this->string($arguments[0]->value, $variables, $class, $depth), 'constraint' => null, 'single' => false]), $none];
+                return [$this->atom(['kind' => 'package', 'name' => $this->string($bound['packageName'] ?? throw new \DomainException('--SKIPIF-- calls InstalledVersions::isInstalled() without a package'), $variables, $class, $depth), 'constraint' => null, 'single' => false]), $none];
             }
 
-            if ($target === InstalledVersions::class && $method === 'satisfies' && \count($arguments) === 3) {
+            if ($target === InstalledVersions::class && $method === 'satisfies') {
+                $bound = self::bind($arguments, ['parser', 'packageName', 'constraint'], 'InstalledVersions::satisfies');
+
+                if (!isset($bound['parser'], $bound['packageName'], $bound['constraint']) || !$this->isVersionParser($bound['parser'], $class)) {
+                    throw new \DomainException('--SKIPIF-- calls InstalledVersions::satisfies() other than with a new VersionParser(), a package and a constraint');
+                }
+
+                $package = $this->string($bound['packageName'], $variables, $class, $depth);
+
+                // Composer throws for a package that is not installed: 0.4 then ran the fixture, a requirement would skip it
+                if (!\in_array($package, $this->installed, true)) {
+                    throw new \DomainException('--SKIPIF-- calls InstalledVersions::satisfies() for a package it has not found installed first (Composer throws there, and 0.4 then ran the fixture)');
+                }
+
                 return [$this->atom([
                     'kind' => 'package',
-                    'name' => $this->string($arguments[1]->value, $variables, $class, $depth),
-                    'constraint' => $this->string($arguments[2]->value, $variables, $class, $depth),
+                    'name' => $package,
+                    'constraint' => $this->string($bound['constraint'], $variables, $class, $depth),
                     'single' => false,
                 ]), $none];
+            }
+
+            if ($target === InstalledVersions::class) {
+                throw new \DomainException(\sprintf('--SKIPIF-- calls InstalledVersions::%s(), which it cannot read', $expr->name->toString()));
             }
 
             return $this->call($target, $method, \array_values($arguments), $variables, $class, $depth);
@@ -427,7 +499,7 @@ final class SkipIfScript
         $file = false;
 
         if ($path instanceof Expr\BinaryOp\Concat && $path->right instanceof Node\Scalar\String_ && $path->right->value === '/vendor/autoload.php'
-            && $path->left instanceof Expr\FuncCall && $path->left->name instanceof Node\Name && \strtolower($path->left->name->getLast()) === 'getcwd' && $path->left->getArgs() === []) {
+            && $path->left instanceof Expr\FuncCall && $path->left->name instanceof Node\Name && self::builtin($path->left->name) === 'getcwd' && $path->left->getArgs() === []) {
             $file = \realpath($this->cwd . '/vendor/autoload.php');
         }
 
@@ -483,6 +555,80 @@ final class SkipIfScript
         }
 
         return ['kind' => 'package', 'name' => $package, 'constraint' => $operator . $version, 'single' => true];
+    }
+
+    /**
+     * The PHP function a call names, lowercase, or null when another function may answer: a
+     * namespaced name, or an unqualified one inside a namespace, which PHP looks up there first.
+     */
+    private static function builtin(Node\Name $name): ?string
+    {
+        return $name->hasAttribute('namespacedName') || \str_contains($name->toString(), '\\') ? null : $name->toLowerString();
+    }
+
+    /**
+     * The arguments of a call bound to the parameter names, by position or by name.
+     *
+     * @param array<array-key, Node\Arg> $arguments
+     * @param list<string> $names the parameters, in order
+     * @return array<string, Expr>
+     * @throws \DomainException
+     */
+    private static function bind(array $arguments, array $names, string $function): array
+    {
+        $bound = [];
+
+        foreach (\array_values($arguments) as $i => $argument) {
+            $name = $argument->name?->toString() ?? $names[$i] ?? null;
+
+            if ($argument->unpack || $argument->byRef || $name === null || !\in_array($name, $names, true) || isset($bound[$name])) {
+                throw new \DomainException(\sprintf('--SKIPIF-- calls %s() with arguments it cannot bind', $function));
+            }
+
+            $bound[$name] = $argument->value;
+        }
+
+        return $bound;
+    }
+
+    /**
+     * Whether the right side of `$left && ...` (or `$left || ...`) runs only with a package installed,
+     * and which: `isInstalled('p')` (or `!isInstalled('p')`).
+     *
+     * @param array<string, string> $variables
+     */
+    private function installedBy(Expr $left, bool $and, array $variables, ?string $class, int $depth): ?string
+    {
+        if (!$and) {
+            if (!$left instanceof Expr\BooleanNot) {
+                return null;
+            }
+
+            $left = $left->expr;
+        }
+
+        if (!$left instanceof Expr\StaticCall || !$left->name instanceof Node\Identifier || $left->name->toLowerString() !== 'isinstalled'
+            || $this->className($left->class, $class) !== InstalledVersions::class) {
+            return null;
+        }
+
+        $package = $left->getArgs()[0] ?? null;
+
+        if ($package === null || ($package->name !== null && $package->name->toString() !== 'packageName')) {
+            return null;
+        }
+
+        try {
+            return $this->string($package->value, $variables, $class, $depth);
+        } catch (\DomainException) {
+            return null;
+        }
+    }
+
+    private function isVersionParser(Expr $parser, ?string $class): bool
+    {
+        return $parser instanceof Expr\New_ && $parser->class instanceof Node\Name && $parser->args === []
+            && $this->className($parser->class, $class) === \Composer\Semver\VersionParser::class;
     }
 
     private static function isTrue(Expr $expr): bool

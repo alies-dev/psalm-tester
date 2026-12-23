@@ -37,6 +37,8 @@ final class SkipIfScriptTest extends TestCase
             'requires class Psalm\Config',
             'requires friendsofphp/php-cs-fixer >=3.1.0',
         ]];
+        yield 'named arguments of a PHP function bind by name' => [self::BOOT . "if (version_compare(version2: '3.0.0', operator: '<', version1: \\PhpCsFixer\\Console\\Application::VERSION)) echo 'skip';", ['requires friendsofphp/php-cs-fixer >=3.0.0']];
+        yield 'satisfies() after isInstalled()' => [self::BOOT . "if (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm') || !\\Composer\\InstalledVersions::satisfies(new \\Composer\\Semver\\VersionParser(), 'vimeo/psalm', '>=6')) echo 'skip';", ['requires vimeo/psalm >=6']];
         yield 'named arguments bind by name' => [self::BOOT . self::HELPER . "::check(label: 'stdClass', required: 'Acme\\\\Missing');", ['requires class Acme\Missing']];
     }
 
@@ -74,6 +76,12 @@ final class SkipIfScriptTest extends TestCase
         yield 'a dev package check' => [self::BOOT . "if (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm', false)) echo 'skip';", '--SKIPIF-- calls InstalledVersions::isInstalled() without development packages'];
         yield 'no autoloading' => [self::BOOT . "if (!class_exists('Psalm\\\\Config', false)) echo 'skip';", '--SKIPIF-- calls class_exists() without autoloading'];
         yield 'a named argument the helper does not take' => [self::BOOT . self::HELPER . "::check('A', nope: 'x');", '--SKIPIF-- calls a helper with arguments it does not take'];
+        yield 'version_compare() with the constant second, by name' => [self::BOOT . "if (version_compare(version2: \\PhpCsFixer\\Console\\Application::VERSION, version1: '99.0.0', operator: '<')) echo 'skip';", '--SKIPIF-- calls version_compare() other than with a class constant, a version and an operator'];
+        yield 'satisfies() without isInstalled() first' => [self::BOOT . "if (!\\Composer\\InstalledVersions::satisfies(new \\Composer\\Semver\\VersionParser(), 'acme/missing', '^1')) echo 'skip';", '--SKIPIF-- calls InstalledVersions::satisfies() for a package it has not found installed first'];
+        yield 'satisfies() with another parser' => [self::BOOT . "if (!\\Composer\\InstalledVersions::isInstalled('vimeo/psalm') || !\\Composer\\InstalledVersions::satisfies(\\Acme\\parser(), 'vimeo/psalm', '>=6')) echo 'skip';", '--SKIPIF-- calls InstalledVersions::satisfies() other than with a new VersionParser()'];
+        yield 'another InstalledVersions method' => [self::BOOT . "if (\\Composer\\InstalledVersions::getVersionRanges('acme/x')) echo 'skip';", '--SKIPIF-- calls InstalledVersions::getVersionRanges(), which it cannot read'];
+        yield 'a namespaced lookalike of a PHP function' => [self::BOOT . "if (!\\Acme\\class_exists('OptionalFeature')) echo 'skip';", '--SKIPIF-- calls Acme\\class_exists(), which may not be the PHP function of that name'];
+        yield 'an unqualified call inside a namespace' => ["<?php namespace Acme; require getcwd() . '/vendor/autoload.php'; if (!class_exists('OptionalFeature')) echo 'skip';", '--SKIPIF-- does something other than test for packages, versions and classes'];
         yield 'a name that does not resolve' => ["<?php use A\\Guard; use B\\Guard; if (!Guard::ok()) echo 'skip';", '--SKIPIF-- script does not parse'];
     }
 
