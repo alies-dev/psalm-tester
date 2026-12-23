@@ -4,7 +4,8 @@
 declare(strict_types=1);
 
 // Runs the project's real Psalm after or before tampering with what psalm-tester relies on, per TAMPER:
-//   no-polyfill   drops --plugin=<polyfill>, so no receipt is written
+//   no-polyfill   drops the polyfill's <pluginClass> from the config copy, so no receipt is written
+//   unloadable    names a polyfill entry point Psalm cannot autoload, as a project without this psalm-tester
 //   nonce         changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
 //   schema        the receipt claims another schema version
 //   no-witnesses  the receipt lacks its witnesses
@@ -19,7 +20,11 @@ $env = \getenv();
 $tamper = (string) \getenv('TAMPER');
 
 if ($tamper === 'no-polyfill') {
-    $args = \array_values(\array_filter($args, static fn(string $arg): bool => !\str_starts_with($arg, '--plugin=')));
+    $config = (string) ($args[(int) \array_search('-c', $args, true) + 1] ?? '');
+    \file_put_contents($config, (string) \preg_replace('#<pluginClass class="AliesDev\\\\PsalmTester\\\\Polyfill\\\\EntryPoint"/>#', '', (string) \file_get_contents($config)));
+} elseif ($tamper === 'unloadable') {
+    $config = (string) ($args[(int) \array_search('-c', $args, true) + 1] ?? '');
+    \file_put_contents($config, \str_replace('Polyfill\\EntryPoint"', 'Polyfill\\EntryPointElsewhere"', (string) \file_get_contents($config)));
 } elseif ($tamper === 'nonce') {
     $env['PSALM_TESTER_NONCE'] = 'another-invocation';
 }

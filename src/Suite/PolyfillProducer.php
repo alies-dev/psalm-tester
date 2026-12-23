@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 use AliesDev\PsalmTester\IssueFormatter;
+use AliesDev\PsalmTester\Polyfill\EntryPoint;
 use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
 use AliesDev\PsalmTester\ProcessRunner;
 
@@ -22,14 +23,15 @@ final readonly class PolyfillProducer implements Producer
     ) {}
 
     /**
+     * @param string $config the copy of the suite's psalm.xml that lists the polyfill
      * @return non-empty-list<string>
      */
-    public function command(Suite $suite, ?string $config = null): array
+    public function command(string $config): array
     {
         return [
             ...(ProcessRunner::isPhpScript($this->psalm) ? [\PHP_BINARY, $this->psalm] : [$this->psalm]),
             '-c',
-            $config ?? $suite->config,
+            $config,
             '--root=' . $this->projectRoot,
             '--no-cache',
             '--threads=1',
@@ -38,13 +40,12 @@ final readonly class PolyfillProducer implements Producer
             '--ignore-baseline',
             '--show-info=true',
             '--output-format=json',
-            '--plugin=' . \dirname(__DIR__) . '/Polyfill/VerifyPlugin.php',
         ];
     }
 
     /**
-     * Skipped fixtures are left out through a copy of psalm.xml beside it (relative paths resolve the
-     * same) that ignores them; the suite's psalm.xml is never changed.
+     * The polyfill is loaded as a `<pluginClass>`, and skipped fixtures are left out, through a copy of
+     * psalm.xml beside it (relative paths resolve the same); the suite's psalm.xml is never changed.
      */
     #[\Override]
     public function produce(Suite $suite, array $skipped = []): Evidence
@@ -55,25 +56,28 @@ final readonly class PolyfillProducer implements Producer
 
         $receipt = \sys_get_temp_dir() . '/psalm-tester-receipt-' . \bin2hex(\random_bytes(8)) . '.json';
         $nonce = \bin2hex(\random_bytes(16));
-        $config = null;
+        $config = self::configCopy($suite, $skipped);
+
+        if (!\str_ends_with($config, '.xml')) {
+            return new Evidence($config);
+        }
 
         try {
-            if ($skipped !== []) {
-                $config = self::configIgnoring($suite, $skipped);
-
-                if (!\str_ends_with($config, '.xml')) {
-                    return new Evidence($config);
-                }
-            }
-
-            [$exitCode, $stdout, $stderr] = $this->execute($suite, [VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config);
+            [$exitCode, $stdout, $stderr] = $this->execute([VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config);
             $receiptJson = \is_file($receipt) ? (string) \file_get_contents($receipt) : null;
         } finally {
             @\unlink($receipt);
+            @\unlink($config);
+        }
 
-            if ($config !== null && \str_ends_with($config, '.xml')) {
-                @\unlink($config);
-            }
+        // Psalm loads plugin classes through the project's autoloader or its own
+        if ($exitCode !== 0 && $exitCode !== 2 && \str_contains($stderr, EntryPoint::class)) {
+            return new Evidence(\sprintf(
+                "Psalm could not load the polyfill plugin %s: install this psalm-tester in the project %s analyses (composer require --dev alies-dev/psalm-tester), so that its autoloader finds it.\n%s",
+                EntryPoint::class,
+                $this->psalm,
+                \rtrim($stderr),
+            ));
         }
 
         $failure = null;
@@ -239,54 +243,67 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
-     * Writes the suite's psalm.xml with the skipped fixtures added to <projectFiles><ignoreFiles>
-     * next to it, under a name of its own.
+     * Writes the suite's psalm.xml next to it, under a name of its own, with the polyfill's entry
+     * point added to <plugins> and the skipped fixtures to <projectFiles><ignoreFiles>.
      *
-     * @param non-empty-list<string> $skipped
+     * @param list<string> $skipped
      * @return string the copy's path, or why there is none
      */
-    private static function configIgnoring(Suite $suite, array $skipped): string
+    private static function configCopy(Suite $suite, array $skipped): string
     {
         $dom = new \DOMDocument();
         $dom->preserveWhiteSpace = true;
+        $root = @$dom->load($suite->config) ? $dom->documentElement : null;
 
-        if (!@$dom->load($suite->config)) {
-            return 'psalm.xml does not load, so the skipped fixtures cannot be left out.';
+        if ($root === null) {
+            return 'psalm.xml does not load, so the polyfill plugin cannot be added to it.';
         }
 
+        $namespace = $root->namespaceURI;
+        $element = static fn(string $name): \DOMElement => $namespace === null ? $dom->createElement($name) : $dom->createElementNS($namespace, $name);
+        $plugins = null;
         $projectFiles = null;
 
-        foreach ($dom->documentElement?->childNodes ?? [] as $child) {
-            if ($child instanceof \DOMElement && $child->localName === 'projectFiles') {
-                $projectFiles = $child;
-
-                break;
+        foreach ($root->childNodes as $child) {
+            if ($child instanceof \DOMElement && $child->localName === 'plugins') {
+                $plugins = $child;
+            } elseif ($child instanceof \DOMElement && $child->localName === 'projectFiles') {
+                $projectFiles ??= $child;
             }
         }
 
-        if ($projectFiles === null) {
-            return 'psalm.xml has no <projectFiles>, so the skipped fixtures cannot be left out.';
+        if ($plugins === null) {
+            $plugins = $element('plugins');
+            $root->appendChild($plugins);
         }
 
-        $namespace = $projectFiles->namespaceURI;
-        $element = static fn(string $name): \DOMElement => $namespace === null ? $dom->createElement($name) : $dom->createElementNS($namespace, $name);
-        $ignore = null;
+        $entry = $element('pluginClass');
+        $entry->setAttribute('class', EntryPoint::class);
+        $plugins->appendChild($entry);
 
-        foreach ($projectFiles->childNodes as $child) {
-            if ($child instanceof \DOMElement && $child->localName === 'ignoreFiles') {
-                $ignore = $child;
+        if ($skipped !== []) {
+            if ($projectFiles === null) {
+                return 'psalm.xml has no <projectFiles>, so the skipped fixtures cannot be left out.';
             }
-        }
 
-        if ($ignore === null) {
-            $ignore = $element('ignoreFiles');
-            $projectFiles->appendChild($ignore);
-        }
+            $ignore = null;
 
-        foreach ($skipped as $file) {
-            $entry = $element('file');
-            $entry->setAttribute('name', $file);
-            $ignore->appendChild($entry);
+            foreach ($projectFiles->childNodes as $child) {
+                if ($child instanceof \DOMElement && $child->localName === 'ignoreFiles') {
+                    $ignore = $child;
+                }
+            }
+
+            if ($ignore === null) {
+                $ignore = $element('ignoreFiles');
+                $projectFiles->appendChild($ignore);
+            }
+
+            foreach ($skipped as $file) {
+                $ignored = $element('file');
+                $ignored->setAttribute('name', $file);
+                $ignore->appendChild($ignored);
+            }
         }
 
         $copy = \dirname($suite->config) . '/.psalm-tester-' . \bin2hex(\random_bytes(6)) . '.xml';
@@ -295,7 +312,7 @@ final readonly class PolyfillProducer implements Producer
         if ($xml === false || @\file_put_contents($copy, $xml) !== \strlen($xml)) {
             @\unlink($copy);
 
-            return 'Failed to write a copy of psalm.xml that leaves out the skipped fixtures.';
+            return 'Failed to write a copy of psalm.xml beside it.';
         }
 
         return $copy;
@@ -305,7 +322,7 @@ final readonly class PolyfillProducer implements Producer
      * @param array<string, string> $env
      * @return array{int, string, string}
      */
-    private function execute(Suite $suite, array $env, ?string $config): array
+    private function execute(array $env, string $config): array
     {
         $stdout = \tmpfile();
         $stderr = \tmpfile();
@@ -316,7 +333,7 @@ final readonly class PolyfillProducer implements Producer
 
         $nullDevice = \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
         $pipes = [];
-        $process = \proc_open($this->command($suite, $config), [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr], $pipes, $this->projectRoot, $env + \getenv());
+        $process = \proc_open($this->command($config), [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr], $pipes, $this->projectRoot, $env + \getenv());
 
         if (!\is_resource($process)) {
             throw new \RuntimeException(\sprintf('Failed to start %s.', $this->psalm));
