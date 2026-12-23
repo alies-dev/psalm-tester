@@ -553,6 +553,56 @@ final class RunTest extends SuiteTestCase
         yield 'a file that is not a fixture' => [['run', '{suite}/notes.md'], 'selects no fixture of suite'];
 
         yield 'an option of another command' => [['run', '--config=psalm.xml', '{suite}'], 'run takes no --config option.'];
+
+        yield 'an option without its value' => [['run', '{suite}', '--psalm'], '--psalm needs a value.'];
+    }
+
+    public function testOptionsTakeTheirValueAfterASpaceToo(): void
+    {
+        [$exitCode, $out] = self::cli(['run', '--format', 'json', '--psalm', 'vendor/bin/psalm', '--jobs', '2', $this->exampleCopy()]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertSame(0, \json_decode($out, true, flags: \JSON_THROW_ON_ERROR)['exit']);
+    }
+
+    public function testHelpWinsOverOtherOptions(): void
+    {
+        [$exitCode, $out] = self::cli(['run', '--jobs=2', '--help']);
+
+        self::assertSame(0, $exitCode);
+        self::assertStringContainsString('Usage:', $out);
+    }
+
+    public function testAFixtureThatCannotBeReadIsOneLineAndUnchecked(): void
+    {
+        $suite = $this->exampleCopy();
+        \chmod($suite . '/fixtures/Answer.php', 0);
+
+        try {
+            if (\is_readable($suite . '/fixtures/Answer.php')) {
+                self::markTestSkipped('This user can read a file without permissions.');
+            }
+
+            [$exitCode, $out, $err] = self::cli(['run', $suite]);
+        } finally {
+            \chmod($suite . '/fixtures/Answer.php', 0644);
+        }
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertSame(\sprintf("psalm-tester: Failed to read %s/fixtures/Answer.php.\n", $suite), $err);
+    }
+
+    public function testARunThatProvedNothingSaysSoOnce(): void
+    {
+        \putenv('TAMPER=no-polyfill');
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $this->exampleCopy()]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringNotContainsString('The suite run proved nothing, see the suite problem.', $out);
+        // the files with nothing else to say share one line
+        self::assertSame(1, \preg_match('/^  UNCHECKED  \\d+ files: the suite run proved nothing \\(see the suite problem\\)\\.$/m', $out), $out);
+        self::assertSame(1, \substr_count($out, 'Psalm wrote no receipt'), $out);
     }
 
     /**

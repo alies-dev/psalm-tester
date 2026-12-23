@@ -75,11 +75,20 @@ final readonly class Report
                 );
             }
 
+            $unproved = 0;
+
             foreach ($result->files as $file) {
                 $verdict = $file->verdict();
 
                 if (!$file->support) {
                     ++$counts[$verdict->value];
+                }
+
+                // a run that proved nothing says so once, below, not under every file
+                if ($file->unchecked === [Verifier::NOTHING_PROVED] && $file->failures === [] && $file->notes === []) {
+                    ++$unproved;
+
+                    continue;
                 }
 
                 if ($file->support ? $verdict === Verdict::Pass && $file->notes === [] : !self::displayed($file->file, $run['display'])) {
@@ -92,9 +101,13 @@ final readonly class Report
 
                 $out .= \sprintf("  %-9s  %s\n", \strtoupper($verdict->value), \substr($file->file, \strlen($suite->directory) + 1));
 
-                foreach ([...$file->unchecked, ...$file->failures, ...$file->notes] as $reason) {
+                foreach ([...\array_diff($file->unchecked, [Verifier::NOTHING_PROVED]), ...$file->failures, ...$file->notes] as $reason) {
                     $out .= '             ' . $reason . "\n";
                 }
+            }
+
+            if ($unproved > 0) {
+                $out .= \sprintf("  UNCHECKED  %d %s: the suite run proved nothing (see the suite problem).\n", $unproved, $unproved === 1 ? 'file' : 'files');
             }
 
             $outside = [];
