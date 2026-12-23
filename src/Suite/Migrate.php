@@ -139,6 +139,8 @@ final readonly class Migrate
                 }
             }
 
+            $path = static fn(string $relative): string => $dir . '/fixtures/' . \substr($relative, 0, -5) . '.php';
+
             if ($written === []) {
                 if ($newConfig) {
                     @\unlink($dir . '/psalm.xml');
@@ -149,13 +151,15 @@ final readonly class Migrate
             }
 
             $converted = \array_filter(\array_intersect_key($group['fixtures'], $written), static fn(array $fixture): bool => $fixture['converted'] !== null);
-            $removed = $this->verifyConversions($dir, $converted, \array_intersect_key($group['fixtures'], $written), $psalm, $skipped);
-            $convertedCount += \count(\array_diff_key($converted, $removed));
-            $deleted = \count($removed);
+            $notCounted = $this->verifyConversions($dir, $converted, \array_intersect_key($group['fixtures'], $written), $psalm, $skipped);
+            $convertedCount += \count(\array_diff_key($converted, $notCounted));
+            $migrated += \count($written) - \count($notCounted);
 
-            if ($deleted === \count($written)) {
-                // every fixture went again: leave no empty suite behind
-                if ($newConfig) {
+            if (\count($notCounted) === \count($written)) {
+                // leave no empty suite behind, yet keep a config someone edited and any fixture left as it is
+                $remaining = \array_filter(\array_keys($written), static fn(string $relative): bool => \file_exists($path($relative)));
+
+                if ($newConfig && $remaining === [] && @\file_get_contents($dir . '/psalm.xml') === $config) {
                     @\unlink($dir . '/psalm.xml');
                     @\rmdir($dir);
                 }
@@ -163,7 +167,6 @@ final readonly class Migrate
                 continue;
             }
 
-            $migrated += \count($written) - $deleted;
             $suites[] = $dir;
         }
 
@@ -386,14 +389,15 @@ final readonly class Migrate
      * goes too. A converted run the suite as a whole leaves unchecked converts nothing: the converted
      * fixtures go and the rest runs again, unconverted. A baseline left unchecked converts nothing.
      *
-     * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
-     * A fixture whose bytes are no longer the ones migrate wrote is neither replaced nor removed: it
-     * is left as it is and not counted.
+     * A fixture whose bytes are no longer the ones migrate wrote (or that is gone), converted or not,
+     * is neither replaced nor removed: it is left as it is and not counted. When the suite changes
+     * during a run, every fixture is checked so; the conversions not yet proved go.
      *
+     * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
      * @param array<string, Fixture> $written every fixture migrate wrote into this suite
      * @param array<string, list<string>> $skipped
      * @param-out array<string, list<string>> $skipped
-     * @return array<string, true> the fixtures removed again or left as they are
+     * @return array<string, true> the fixtures not counted: removed again, changed or gone
      */
     private function verifyConversions(string $dir, array $converted, array $written, string $psalm, array &$skipped): array
     {
@@ -405,15 +409,29 @@ final readonly class Migrate
         $removed = [];
         // the bytes migrate last wrote to each fixture
         $expected = \array_map(static fn(array $fixture): string => $fixture['code'], $written);
+        // a fixture that is no longer what migrate wrote is left as it is, and not counted
+        $leave = static function (string $relative) use ($path, &$removed, &$skipped, &$expected): bool {
+            $current = @\file_get_contents($path($relative));
+
+            if ($current === ($expected[$relative] ?? null)) {
+                return false;
+            }
+
+            $removed[$relative] = true;
+            $skipped[$current === false
+                ? 'the fixture is gone after migrate wrote it, so it is not counted'
+                : 'the fixture changed after migrate wrote it, so it is left as it is and not counted'][] = $relative;
+
+            return true;
+        };
         /** @param array<string, mixed> $fixtures */
-        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped, &$expected): void {
+        $drop = static function (array $fixtures, string $reason) use ($leave, $path, $dir, &$removed, &$skipped): void {
             foreach (\array_keys($fixtures) as $relative) {
-                if (@\file_get_contents($path($relative)) !== ($expected[$relative] ?? null)) {
-                    $reason = 'the fixture changed after migrate wrote it, so it is left as it is and not counted';
-                } else {
-                    self::remove($path($relative), $dir);
+                if ($leave($relative)) {
+                    continue;
                 }
 
+                self::remove($path($relative), $dir);
                 $removed[$relative] = true;
                 $skipped[$reason][] = $relative;
             }
@@ -496,6 +514,11 @@ final readonly class Migrate
                 }
             }
         } catch (\RuntimeException|\InvalidArgumentException $e) {
+            // the suite may have changed anywhere: what is not as migrate wrote it stays, uncounted
+            foreach (\array_keys(\array_diff_key($written, $removed)) as $relative) {
+                $leave($relative);
+            }
+
             $drop(\array_diff_key($converted, $removed), 'converted @psalm-check-type could not be verified: ' . $e->getMessage());
         }
 
