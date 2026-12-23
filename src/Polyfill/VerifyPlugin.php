@@ -216,7 +216,7 @@ final class VerifyPlugin implements
 
         foreach ($config->getPluginClasses() as $entry) {
             // initializePlugins() invoked every entry point class or failed the run before analysis.
-            if ($entry['class'] !== EntryPoint::class && \is_a($entry['class'], PluginEntryPointInterface::class, true)) {
+            if (!\is_a($entry['class'], EntryPoint::class, true) && \is_a($entry['class'], PluginEntryPointInterface::class, true)) {
                 $plugins[] = $entry['class'];
             }
         }

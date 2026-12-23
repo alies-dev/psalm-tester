@@ -44,27 +44,30 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
-     * The polyfill is loaded as a `<pluginClass>` through a copy of psalm.xml beside it (relative paths
-     * resolve the same), autoloaded like any plugin; the suite's psalm.xml is never changed.
+     * The polyfill is loaded as a `<pluginClass>` through a copy of psalm.xml (ConfigCopy), autoloaded
+     * like any plugin; the suite's psalm.xml is never changed.
      */
     #[\Override]
     public function produce(Suite $suite): Evidence
     {
         $receipt = \sys_get_temp_dir() . '/psalm-tester-receipt-' . \bin2hex(\random_bytes(8)) . '.json';
         $nonce = \bin2hex(\random_bytes(16));
-        $config = self::configWithPolyfill($suite);
+        $config = ConfigCopy::write($suite->config);
 
-        if (!\str_ends_with($config, '.xml')) {
+        if (\is_string($config)) {
             return new Evidence($config);
         }
 
         try {
-            [$exitCode, $stdout, $stderr] = $this->execute([VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config);
+            [$exitCode, $stdout, $stderr] = $this->execute([VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce], $config, $receipt);
             $receiptJson = \is_file($receipt) ? (string) \file_get_contents($receipt) : null;
         } finally {
             @\unlink($receipt);
-            @\unlink($config);
+            $config->remove();
         }
+
+        // what Psalm says about the copy is about psalm.xml
+        $stderr = \str_replace($config->path, $config->source, $stderr);
 
         // Psalm loads plugin classes through the project's autoloader or its own
         if ($exitCode !== 0 && $exitCode !== 2 && \str_contains($stderr, EntryPoint::class)) {
@@ -80,7 +83,7 @@ final readonly class PolyfillProducer implements Producer
         $issues = null;
 
         try {
-            $issues = self::issues(IssueFormatter::decodeByFile($stdout, $suite->config));
+            $issues = self::issues(IssueFormatter::decodeByFile($stdout, $suite->config), $config);
         } catch (\UnexpectedValueException $e) {
             $failure = $e->getMessage();
         }
@@ -129,7 +132,8 @@ final readonly class PolyfillProducer implements Producer
         }
 
         foreach ($issues === null ? [] : $receipt['held'] as $held) {
-            $issues[] = new ReportedIssue(IssueFormatter::fileKey($held['file']), $held['line'], $held['column'], $held['type'], $held['message'], $held['severity'] === 'error');
+            [$file, $line] = $config->locate(IssueFormatter::fileKey($held['file']), $held['line']);
+            $issues[] = new ReportedIssue($file, $line, $held['column'], $held['type'], $held['message'], $held['severity'] === 'error');
         }
 
         $problems = $receipt['policy'];
@@ -239,56 +243,13 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
-     * Writes the suite's psalm.xml with the polyfill's entry point added to <plugins> next to it,
-     * under a name of its own.
+     * Runs Psalm with the copy. An interrupt (SIGINT, SIGTERM, with ext-pcntl) stops Psalm, removes
+     * this run's copy and receipt and ends psalm-tester with the usual status, 128 + the signal.
      *
-     * @return string the copy's path, or why there is none
-     */
-    private static function configWithPolyfill(Suite $suite): string
-    {
-        $dom = new \DOMDocument();
-        $dom->preserveWhiteSpace = true;
-        $root = @$dom->load($suite->config) ? $dom->documentElement : null;
-
-        if ($root === null) {
-            return 'psalm.xml does not load, so the polyfill plugin cannot be added to it.';
-        }
-
-        $namespace = $root->namespaceURI;
-        $element = static fn(string $name): \DOMElement => $namespace === null ? $dom->createElement($name) : $dom->createElementNS($namespace, $name);
-        $plugins = null;
-
-        foreach ($root->childNodes as $child) {
-            if ($child instanceof \DOMElement && $child->localName === 'plugins') {
-                $plugins = $child;
-            }
-        }
-
-        if ($plugins === null) {
-            $plugins = $element('plugins');
-            $root->appendChild($plugins);
-        }
-
-        $entry = $element('pluginClass');
-        $entry->setAttribute('class', EntryPoint::class);
-        $plugins->appendChild($entry);
-        $copy = \dirname($suite->config) . '/.psalm-tester-' . \bin2hex(\random_bytes(6)) . '.xml';
-        $xml = $dom->saveXML();
-
-        if ($xml === false || @\file_put_contents($copy, $xml) !== \strlen($xml)) {
-            @\unlink($copy);
-
-            return 'Failed to write a copy of psalm.xml that adds the polyfill plugin beside it.';
-        }
-
-        return $copy;
-    }
-
-    /**
      * @param array<string, string> $env
      * @return array{int, string, string}
      */
-    private function execute(array $env, string $config): array
+    private function execute(array $env, ConfigCopy $config, string $receipt): array
     {
         $stdout = \tmpfile();
         $stderr = \tmpfile();
@@ -299,13 +260,37 @@ final readonly class PolyfillProducer implements Producer
 
         $nullDevice = \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
         $pipes = [];
-        $process = \proc_open($this->command($config), [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr], $pipes, $this->projectRoot, $env + \getenv());
+        $process = \proc_open($this->command($config->path), [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr], $pipes, $this->projectRoot, $env + \getenv());
 
         if (!\is_resource($process)) {
             throw new \RuntimeException(\sprintf('Failed to start %s.', $this->psalm));
         }
 
-        $exitCode = \proc_close($process);
+        $restore = self::onInterrupt(static function (int $signal) use ($process, $config, $receipt): void {
+            \proc_terminate($process, $signal);
+            \proc_close($process);
+            $config->remove();
+            @\unlink($receipt);
+
+            /** @psalm-suppress ForbiddenCode the interrupted run ends here, as it would without the handler */
+            exit(128 + $signal);
+        });
+
+        $status = \proc_get_status($process);
+
+        try {
+            // polled, so that an interrupt is handled while Psalm runs
+            while ($status['running']) {
+                /** @psalm-suppress ForbiddenCode a short wait between polls of the Psalm process */
+                \usleep(10_000);
+                $status = \proc_get_status($process);
+            }
+        } finally {
+            $restore();
+        }
+
+        \proc_close($process);
+        $exitCode = $status['signaled'] ? 128 + $status['termsig'] : $status['exitcode'];
         \rewind($stdout);
         \rewind($stderr);
 
@@ -313,16 +298,44 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
+     * @param \Closure(int): void $handler
+     * @return \Closure(): void puts the previous handlers back
+     */
+    private static function onInterrupt(\Closure $handler): \Closure
+    {
+        if (!\function_exists('pcntl_signal') || !\function_exists('pcntl_async_signals')) {
+            return static function (): void {};
+        }
+
+        $async = \pcntl_async_signals(true);
+        $previous = [];
+
+        foreach ([\SIGINT, \SIGTERM] as $signal) {
+            $previous[$signal] = \pcntl_signal_get_handler($signal);
+            \pcntl_signal($signal, $handler);
+        }
+
+        return static function () use ($previous, $async): void {
+            foreach ($previous as $signal => $old) {
+                \pcntl_signal($signal, \is_callable($old) || \is_int($old) ? $old : \SIG_DFL);
+            }
+
+            \pcntl_async_signals($async);
+        };
+    }
+
+    /**
      * @param array<string, list<array{type: string, column_from: int, line_from: int, message: string, file_path: string, ...}>> $byFile
      * @return list<ReportedIssue>
      */
-    private static function issues(array $byFile): array
+    private static function issues(array $byFile, ConfigCopy $config): array
     {
         $issues = [];
 
         foreach ($byFile as $file => $errors) {
             foreach ($errors as $error) {
-                $issues[] = new ReportedIssue($file, $error['line_from'], $error['column_from'], $error['type'], $error['message'], ($error['severity'] ?? 'error') === 'error');
+                [$at, $line] = $config->locate($file, $error['line_from']);
+                $issues[] = new ReportedIssue($at, $line, $error['column_from'], $error['type'], $error['message'], ($error['severity'] ?? 'error') === 'error');
             }
         }
 
