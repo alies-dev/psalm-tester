@@ -220,7 +220,8 @@ final readonly class Migrate
 
     /**
      * The issues of an expectation as 0.4 printed them: `Type on line N: message`, where a message
-     * Psalm reports over several lines continues on the lines after it, up to the next issue.
+     * Psalm reports over several lines continues on the lines after it, up to the next issue. Its
+     * bytes stay as written (blank lines, trailing spaces): 0.4 compared them.
      *
      * @return list<array{string, string, string}> type, line (digits or %d) and message, its lines joined by "\n"
      * @throws \DomainException
@@ -231,14 +232,14 @@ final readonly class Migrate
         /** @var ?array{string, string, string} $last */
         $last = null;
 
-        foreach (\explode("\n", \rtrim($expectation)) as $line) {
+        foreach (\explode("\n", $expectation) as $line) {
             if (\preg_match('/^(\w+) on line (\d+|%d): (.*)$/', $line, $match) === 1) {
                 if ($last !== null) {
                     $issues[] = $last;
                 }
 
                 $last = [$match[1], $match[2], $match[3]];
-            } elseif ($last !== null && \trim($line) !== '') {
+            } elseif ($last !== null) {
                 $last[2] .= "\n" . $line;
             } elseif (\trim($line) !== '') {
                 throw new \DomainException('expected output that is not an issue line');
@@ -393,12 +394,19 @@ final readonly class Migrate
     }
 
     /**
-     * The longest literal part of an EXPECTF message, between format specifiers.
+     * The longest literal part of an EXPECTF message, between format specifiers: raw `%r...%r`
+     * sections first, as PHPUnit pairs them (across lines too), then `%%` and the other specifiers.
      */
     private static function longestLiteral(string $format): string
     {
-        $parts = \preg_split('/%r.*?%r|%[a-zA-Z]/', \str_replace('%%', "\0", $format)) ?: [];
-        $parts = \array_map(static fn(string $part): string => SourceIndex::markerText(\str_replace("\0", '%', $part)), $parts);
+        $parts = [];
+
+        foreach (\preg_split('/%r.*?%r/s', $format) ?: [] as $chunk) {
+            foreach (\preg_split('/%[a-zA-Z]/', \str_replace('%%', "\0", $chunk)) ?: [] as $part) {
+                $parts[] = SourceIndex::markerText(\str_replace("\0", '%', $part));
+            }
+        }
+
         \usort($parts, static fn(string $a, string $b): int => \strlen($b) <=> \strlen($a));
 
         return $parts[0] ?? '';
@@ -441,7 +449,10 @@ final readonly class Migrate
 
             foreach ($pairs as $i => $part) {
                 if ($i % 2 === 1 && \preg_match('~^[a-z][a-z0-9+.-]*:~i', $part) !== 1) {
-                    $pairs[$i] = self::rebase($part, \dirname($config), $suiteDir);
+                    // a URI reference: its path, decoded, is a file path; a query or fragment stays as it is
+                    [$path, $suffix] = \preg_match('/^([^?#]*)(.*)$/s', $part, $match) === 1 ? [$match[1], $match[2]] : [$part, ''];
+                    $rebased = self::rebase(\rawurldecode($path), \dirname($config), $suiteDir);
+                    $pairs[$i] = \implode('/', \array_map('rawurlencode', \explode('/', $rebased))) . $suffix;
                 }
             }
 
