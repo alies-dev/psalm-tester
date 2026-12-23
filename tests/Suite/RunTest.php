@@ -281,6 +281,19 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString($expectedOutput, $out);
     }
 
+    public function testPsalmsCrashReportOutlivesTheRun(): void
+    {
+        \putenv('TAMPER=crash');
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $this->exampleCopy()]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertSame(1, \preg_match('/Full report: (\S+)/', $out, $match), $out);
+        self::assertStringNotContainsString('psalm-tester-run-', $match[1]);
+        self::assertSame("Psalm crashed\n", @\file_get_contents($match[1]));
+        \unlink($match[1]);
+    }
+
     public function testThePolyfillLeavesPsalmsIssuesAsTheyAre(): void
     {
         // A plugin given as a file is scanned with every class it names, Psalm's own source among them,

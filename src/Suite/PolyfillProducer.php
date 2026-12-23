@@ -227,6 +227,47 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
+     * Moves the crash reports Psalm wrote into the run's own directory (its cache) to the temporary
+     * directory, which outlives the run, and points Psalm's output at where they are now.
+     *
+     * @return array{string, string} stdout and stderr
+     */
+    private static function keepCrashReports(string $scratch, string $stdout, string $stderr): array
+    {
+        if (!\is_dir($scratch)) {
+            return [$stdout, $stderr];
+        }
+
+        $reports = [];
+
+        /** @var \SplFileInfo $file */
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($scratch, \FilesystemIterator::SKIP_DOTS)) as $file) {
+            if ($file->isFile() && \preg_match('/^crash-.*\.txt$/', $file->getFilename()) === 1) {
+                $reports[] = $file->getPathname();
+            }
+        }
+
+        foreach ($reports as $report) {
+            $kept = \sys_get_temp_dir() . \DIRECTORY_SEPARATOR . \basename($report);
+
+            if (\file_exists($kept)) {
+                $kept = \sys_get_temp_dir() . \DIRECTORY_SEPARATOR . 'psalm-tester-' . \bin2hex(\random_bytes(4)) . '-' . \basename($report);
+            }
+
+            if (!@\rename($report, $kept)) {
+                continue;
+            }
+
+            // Psalm prints the path of the file as it found the directory, which may be the real path
+            $paths = \array_unique([$report, (string) \realpath(\dirname($report)) . \DIRECTORY_SEPARATOR . \basename($report)]);
+            $stdout = \str_replace($paths, $kept, $stdout);
+            $stderr = \str_replace($paths, $kept, $stderr);
+        }
+
+        return [$stdout, $stderr];
+    }
+
+    /**
      * A scoped run's projectFiles: the selected fixtures and support/, keeping what the config ignores.
      *
      * @return \Closure(\DOMElement, \Closure(string): \DOMElement): ?string
@@ -284,6 +325,7 @@ final readonly class PolyfillProducer implements Producer
         $receiptJson = \is_file($run['receipt']) ? (string) \file_get_contents($run['receipt']) : null;
         @\unlink($run['receipt']);
         @\unlink($config->path);
+        [$stdout, $stderr] = self::keepCrashReports($run['scratch'], $stdout, $stderr);
         PsalmTester::removeDirectoryRecursive($run['scratch']);
         $suite = $run['suite'];
 
