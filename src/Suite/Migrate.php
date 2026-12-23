@@ -411,6 +411,21 @@ final readonly class Migrate
             }
         }
 
+        // an XML schema location is a URI relative to the document, whatever resolveFromConfigFile says
+        $instance = 'http://www.w3.org/2001/XMLSchema-instance';
+
+        if ($root->hasAttributeNS($instance, 'schemaLocation')) {
+            $pairs = \preg_split('/\s+/', \trim($root->getAttributeNS($instance, 'schemaLocation'))) ?: [];
+
+            foreach ($pairs as $i => $part) {
+                if ($i % 2 === 1 && \preg_match('~^[a-z][a-z0-9+.-]*:~i', $part) !== 1) {
+                    $pairs[$i] = self::rebase($part, \dirname($config), $suiteDir);
+                }
+            }
+
+            $root->setAttributeNS($instance, 'xsi:schemaLocation', \implode(' ', $pairs));
+        }
+
         foreach (\iterator_to_array($root->getElementsByTagName('projectFiles')) as $projectFiles) {
             $projectFiles->parentNode?->removeChild($projectFiles);
         }

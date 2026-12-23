@@ -88,6 +88,24 @@ final class MigrateTest extends SuiteTestCase
         yield 'a/../suite' => ['new/a/../suite'];
     }
 
+    public function testTheSchemaLocationIsRebasedOntoTheSuite(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/config');
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/config/psalm.xml', \str_replace(
+            '../../../../vendor/vimeo/psalm/config.xsd',
+            '../vendor/vimeo/psalm/config.xsd',
+            (string) \file_get_contents(self::EXAMPLE . '/psalm.xml'),
+        ));
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/tests/psalm/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('xsi:schemaLocation="https://getpsalm.org/schema/config ../../../vendor/vimeo/psalm/config.xsd"', (string) \file_get_contents($dir . '/tests/psalm/suite/psalm.xml'));
+    }
+
     #[DataProvider('newDestinations')]
     public function testPathsRebaseOntoADestinationThatDoesNotExistYet(string $destination): void
     {
