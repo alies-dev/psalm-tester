@@ -461,8 +461,9 @@ final readonly class Migrate
     private static function canonical(string $path): string
     {
         $tail = [];
+        $real = \realpath($path);
 
-        while (($real = \realpath($path)) === false) {
+        while ($real === false) {
             $parent = \dirname($path);
 
             if ($parent === $path) {
@@ -471,6 +472,7 @@ final readonly class Migrate
 
             \array_unshift($tail, \basename($path));
             $path = $parent;
+            $real = \realpath($path);
         }
 
         $segments = \explode('/', \rtrim($real, '/'));
