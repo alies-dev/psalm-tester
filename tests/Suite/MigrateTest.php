@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Tests\Suite;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Constraint\StringMatchesFormatDescription;
 
 final class MigrateTest extends SuiteTestCase
 {
@@ -136,6 +137,10 @@ final class MigrateTest extends SuiteTestCase
 
     public function testARawSectionOverSeveralLinesIsNoMarkerText(): void
     {
+        if (!(new StringMatchesFormatDescription('%ra.b%r'))->evaluate("a\nb", '', true)) {
+            self::markTestSkipped('This PHPUnit reads no %r in --EXPECTF--, so the original fails in 0.4 mode.');
+        }
+
         $dir = $this->scratchDir();
         \mkdir($dir . '/phpt');
         // --EXPECTF-- runs the way 0.4 did, with a config that knows the example functions
