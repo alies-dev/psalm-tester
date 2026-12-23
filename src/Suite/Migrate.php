@@ -117,6 +117,14 @@ final readonly class Migrate
             $group = $groups[$key];
             $newConfig = !\file_exists($dir . '/psalm.xml');
 
+            // the config may have appeared or changed since the directory was chosen (another group
+            // wrote it through another path to the same directory, or someone else did)
+            if (!$newConfig && @\file_get_contents($dir . '/psalm.xml') !== $config) {
+                $skipped[\sprintf('%s/psalm.xml changed after migrate chose it and is not the config these fixtures ran with', $dir)] = \array_keys($group['fixtures']);
+
+                continue;
+            }
+
             if ($newConfig && ((!\is_dir($dir) && !@\mkdir($dir, 0777, true) && !\is_dir($dir)) || @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config))) {
                 $failures[] = \sprintf('Failed to write %s/psalm.xml, so its %d fixtures were not written.', $dir, \count($group['fixtures']));
 
@@ -859,10 +867,8 @@ final readonly class Migrate
             return $path;
         }
 
-        $target = \realpath($from . '/' . $path);
-        $base = \realpath($to);
-        $target = \explode('/', \rtrim($target === false ? $from . '/' . $path : $target, '/'));
-        $base = \explode('/', $base === false ? $to : $base);
+        $target = \explode('/', \rtrim(self::canonical($from . '/' . $path), '/'));
+        $base = \explode('/', \rtrim(self::canonical($to), '/'));
         $common = 0;
 
         while (isset($target[$common], $base[$common]) && $target[$common] === $base[$common]) {
@@ -870,6 +876,40 @@ final readonly class Migrate
         }
 
         return \str_repeat('../', \count($base) - $common) . \implode('/', \array_slice($target, $common));
+    }
+
+    /**
+     * The real path of $path, also when it does not exist yet: the real path of its nearest existing
+     * ancestor (symlinks resolved), with the rest of the path appended, `.` and `..` resolved.
+     */
+    private static function canonical(string $path): string
+    {
+        $tail = [];
+        $real = \realpath($path);
+
+        while ($real === false) {
+            $parent = \dirname($path);
+
+            if ($parent === $path) {
+                return $path;
+            }
+
+            \array_unshift($tail, \basename($path));
+            $path = $parent;
+            $real = \realpath($path);
+        }
+
+        $segments = \explode('/', \rtrim($real, '/'));
+
+        foreach ($tail as $segment) {
+            if ($segment === '..') {
+                \count($segments) > 1 && \array_pop($segments);
+            } elseif ($segment !== '.' && $segment !== '') {
+                $segments[] = $segment;
+            }
+        }
+
+        return \implode('/', $segments);
     }
 
     /**

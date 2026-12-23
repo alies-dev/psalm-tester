@@ -288,7 +288,7 @@ final class RunTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $this->exampleCopy()]);
 
         self::assertSame(255, $exitCode, $out);
-        self::assertSame(1, \preg_match('/Full report: (\S+)/', $out, $match), $out);
+        self::assertSame(1, \preg_match('/Full report: (.+)$/m', $out, $match), $out);
         self::assertStringNotContainsString('psalm-tester-run-', $match[1]);
         self::assertSame("Psalm crashed\n", @\file_get_contents($match[1]));
         \unlink($match[1]);
