@@ -366,7 +366,9 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   machine. Failures read `path:line: ...`, relative to the working
   directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
   class in `vendor/`, say) fail the suite and are summed up in one line per issue type and place (a Composer package
-  `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. `--psalm=PATH`
+  `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. Infos that do not
+  affect the verdict are counted in one line per suite, by issue type; `--verbose` (`-v`) lists each under its file,
+  and the JSON always does. `--psalm=PATH`
   picks the Psalm binary (default: `vendor/bin/psalm`; `requires` directives are answered for its Composer
   installation), `--format=json` prints the verdict and reasons of every fixture and every issue, with its message.
   A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again
@@ -417,9 +419,12 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   the issue it is matched to when every expectation row, fixed line or `%d`, is matched to a distinct issue of that
   run it matches on its own (type, line, message pattern); every such matching must place the same markers, or the
   fixture is left out, and so is one whose expectations use `%r`, which can depend on the rest of the output. Each
-  `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);`
-  where Psalm checks the tag (after the statement the docblock belongs to, a function declaration included; at the
-  docblock before a `return` or `throw` and at the end of a block), without moving a line. Migrate then runs the new
+  `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `assertType('T', $x);` where Psalm checks
+  the tag (after the statement the docblock belongs to, a function declaration included; at the docblock before a
+  `return` or `throw` and at the end of a block), on a line of its own at the statement's indentation (on the
+  statement's line only when code follows there); the docblock's lines go. The calls import the function with
+  `use function Psalm\Testing\assertType;` after the file's `use` statements (or its `namespace`, `declare` or opening
+  tag), and name it in full only where a local `assertType` would clash; markers follow their lines. Migrate then runs the new
   suite as written and again with the converted fixtures, until no more fixtures go: a converted fixture stays only
   if every call it got passes, as its tag did, and it gets no issue and misses no expected one the unconverted
   fixture did not; a fixture that gets worse once others went (it used their declarations) goes too. A run that

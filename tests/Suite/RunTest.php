@@ -634,18 +634,33 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString($expectedError, $err);
     }
 
-    public function testUnexpectedInfosOfAPassingSupportFileAreShown(): void
+    public function testInfosThatDoNotAffectTheVerdictAreCountedUnlessVerbose(): void
     {
         $suite = $this->exampleCopy([
             'psalm.xml' => \str_replace('</projectFiles>', '</projectFiles><issueHandlers><MissingReturnType errorLevel="info"/></issueHandlers>', self::config()),
             'support/info.php' => "<?php\n\n/** @psalm-pure */\nfunction no_return_type()\n{\n    return 1;\n}\n",
+            'fixtures/Info.php' => "<?php\n\n/** @psalm-pure */\nfunction another_without_return_type()\n{\n    return 2;\n}\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
         ]);
 
         [$exitCode, $out] = self::cli(['run', $suite]);
 
         self::assertSame(0, $exitCode, $out);
-        self::assertStringContainsString('PASS       support/info.php', $out);
-        self::assertStringContainsString($suite . '/support/info.php:4: unexpected info (does not fail) MissingReturnType', $out);
+        self::assertStringNotContainsString('unexpected info', $out);
+        self::assertStringNotContainsString('support/info.php', $out);
+        self::assertStringContainsString("  note       2 infos that do not affect the verdict (MissingReturnType 2); --verbose lists them.\n", $out);
+
+        foreach (['--verbose', '-v'] as $verbose) {
+            [$exitCode, $out] = self::cli(['run', $verbose, $suite]);
+
+            self::assertSame(0, $exitCode, $out);
+            self::assertStringContainsString('PASS       support/info.php', $out);
+            self::assertStringContainsString($suite . '/support/info.php:4: unexpected info (does not fail) MissingReturnType', $out);
+            self::assertStringContainsString('fixtures/Info.php:4: unexpected info (does not fail) MissingReturnType', $out);
+            self::assertStringNotContainsString('--verbose lists them', $out);
+        }
+
+        [, $json] = self::cli(['run', '--format=json', $suite]);
+        self::assertSame(2, \preg_match_all('/"kind": "unexpected_info"/', $json), $json);
     }
 
     public function testAnUnexpectedErrorInSupportFailsEvenWhenOneFixtureIsDisplayed(): void

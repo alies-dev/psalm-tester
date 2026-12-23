@@ -304,21 +304,13 @@ final readonly class Migrate
         // Every --EXPECTF-- runs: a %a or %A can absorb issues, which only the issue count of a run shows.
         $run = isset($sections['EXPECTF']) || CheckTypeConversion::hasTag($code);
 
-        foreach (\explode("\n", $expectation) as $line) {
-            if (\trim($line) === '') {
-                continue;
-            }
-
-            if (\preg_match('/^(\w+) on line (\d+|%d): (.*)$/', $line, $match) !== 1) {
-                throw new \DomainException('expected output that is not an issue line');
-            }
-
-            $text = isset($sections['EXPECT']) ? SourceIndex::markerText($match[3]) : self::longestLiteral($match[3]);
-            $run = $run || $match[2] === '%d';
+        foreach (self::issueLines($expectation) as [$type, $line, $message]) {
+            $text = isset($sections['EXPECT']) ? SourceIndex::markerText($message) : self::longestLiteral($message);
+            $run = $run || $line === '%d';
             $expected[] = [
-                'type' => $match[1],
-                'line' => $match[2] === '%d' ? null : (int) $match[2],
-                'message' => isset($sections['EXPECT']) ? \str_replace('%', '%%', $match[3]) : $match[3],
+                'type' => $type,
+                'line' => $line === '%d' ? null : (int) $line,
+                'message' => isset($sections['EXPECT']) ? \str_replace('%', '%%', $message) : $message,
                 'text' => $text === '' ? null : $text,
             ];
         }
@@ -438,8 +430,15 @@ final readonly class Migrate
                 }
             }
 
-            [$converted, $checks] = CheckTypeConversion::convert($code);
-            $converted = $checks === [] ? null : self::withDirectives(self::placeMarkers($converted . "\n", $markers), $fixture['directives']);
+            [$converted, $checks, $lines] = CheckTypeConversion::convert($code);
+            // the conversion moves lines: each marker goes where its line went
+            $moved = [];
+
+            foreach ($markers as $line => $directives) {
+                $moved[$lines[$line] ?? throw new \DomainException('an expected issue on a line of a @psalm-check-type docblock')] = $directives;
+            }
+
+            $converted = $checks === [] ? null : self::withDirectives(self::placeMarkers($converted . "\n", $moved), $fixture['directives']);
         }
 
         return ['code' => self::withDirectives(self::placeMarkers($code . "\n", $markers), $fixture['directives']), 'converted' => $converted, 'checks' => $checks];
@@ -919,6 +918,36 @@ final readonly class Migrate
     }
 
     /**
+     * The issues of an expectation as 0.4 printed them: `Type on line N: message`, where a message
+     * Psalm reports over several lines continues on the lines after it, up to the next issue.
+     *
+     * @return list<array{string, string, string}> type, line (digits or %d) and message, its lines joined by "\n"
+     * @throws \DomainException
+     */
+    private static function issueLines(string $expectation): array
+    {
+        $issues = [];
+        /** @var ?array{string, string, string} $last */
+        $last = null;
+
+        foreach (\explode("\n", \rtrim($expectation)) as $line) {
+            if (\preg_match('/^(\w+) on line (\d+|%d): (.*)$/', $line, $match) === 1) {
+                if ($last !== null) {
+                    $issues[] = $last;
+                }
+
+                $last = [$match[1], $match[2], $match[3]];
+            } elseif ($last !== null && \trim($line) !== '') {
+                $last[2] .= "\n" . $line;
+            } elseif (\trim($line) !== '') {
+                throw new \DomainException('expected output that is not an issue line');
+            }
+        }
+
+        return $last === null ? $issues : [...$issues, $last];
+    }
+
+    /**
      * @return array{string, string, bool} the group key (the config named and taint), the config and whether taint analysis is on
      */
     private function config(string $arguments, string $defaultConfig): array
@@ -1160,6 +1189,21 @@ final readonly class Migrate
             if ($root->hasAttribute($attribute)) {
                 $root->setAttribute($attribute, self::rebase($root->getAttribute($attribute), $from, $suiteDir));
             }
+        }
+
+        // an XML schema location is a URI relative to the document, whatever resolveFromConfigFile says
+        $instance = 'http://www.w3.org/2001/XMLSchema-instance';
+
+        if ($root->hasAttributeNS($instance, 'schemaLocation')) {
+            $pairs = \preg_split('/\s+/', \trim($root->getAttributeNS($instance, 'schemaLocation'))) ?: [];
+
+            foreach ($pairs as $i => $part) {
+                if ($i % 2 === 1 && \preg_match('~^[a-z][a-z0-9+.-]*:~i', $part) !== 1) {
+                    $pairs[$i] = self::rebase($part, \dirname($config), $suiteDir);
+                }
+            }
+
+            $root->setAttributeNS($instance, 'xsi:schemaLocation', \implode(' ', $pairs));
         }
 
         foreach (\iterator_to_array($root->getElementsByTagName('projectFiles')) as $projectFiles) {

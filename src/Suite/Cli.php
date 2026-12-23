@@ -16,7 +16,7 @@ final readonly class Cli
 {
     private const USAGE = <<<'TXT'
         Usage:
-          psalm-tester run [--psalm=PATH] [--format=text|json] [--jobs=N] [--whole-suite] [PATH ...]
+          psalm-tester run [--psalm=PATH] [--format=text|json] [--jobs=N] [--whole-suite] [--verbose] [PATH ...]
           psalm-tester bless [--psalm=PATH] [--local] FIXTURE ...
           psalm-tester migrate [--config=PSALM_XML] [--psalm=PATH] PHPT_DIR SUITE_DIR
 
@@ -24,7 +24,8 @@ final readonly class Cli
                  (default: the number of CPU cores). A fixture or a directory inside fixtures/ is a
                  scoped run: Psalm analyses only the selected fixtures and support/, and what needs the
                  whole suite is not checked. --whole-suite analyses the whole suite and only narrows the
-                 display.
+                 display. Infos that do not affect the verdict are counted in one line per suite;
+                 --verbose (-v) lists each, as the JSON does.
         bless    Fills assertType('?', ...) and `// error: ?` placeholders from a complete run, then reruns.
                  Refuses in CI; where only CI is set (an agent harness), --local says the run is local.
         migrate  Converts 0.4 .phpt fixtures into suite fixtures. --config: the psalm.xml the tests ran
@@ -75,8 +76,10 @@ final readonly class Cli
                 }
 
                 $options[$match[1]] = $args[++$i];
-            } elseif ($arg === '--local' || $arg === '--whole-suite') {
+            } elseif ($arg === '--local' || $arg === '--whole-suite' || $arg === '--verbose') {
                 $options[\substr($arg, 2)] = '';
+            } elseif ($arg === '-v') {
+                $options['verbose'] = '';
             } elseif (\str_starts_with($arg, '-')) {
                 return $this->usageError(\sprintf('Unknown option %s.', $arg));
             } else {
@@ -85,7 +88,7 @@ final readonly class Cli
         }
 
         $command = \array_shift($operands);
-        $allowed = $command === null ? [] : ['run' => ['psalm', 'format', 'jobs', 'whole-suite'], 'bless' => ['psalm', 'local'], 'migrate' => ['config', 'psalm']][$command] ?? [];
+        $allowed = $command === null ? [] : ['run' => ['psalm', 'format', 'jobs', 'whole-suite', 'verbose'], 'bless' => ['psalm', 'local'], 'migrate' => ['config', 'psalm']][$command] ?? [];
 
         foreach (\array_keys($options) as $option) {
             if (!\in_array($option, $allowed, true)) {
@@ -283,7 +286,7 @@ final readonly class Cli
         $command = [$this->program, 'run', '--format=json', ...isset($options['psalm']) ? ['--psalm=' . $options['psalm']] : [], ...$wholeSuite ? ['--whole-suite'] : [], ...$paths];
         $quoted = \array_map(static fn(string $word): string => \preg_match('~^[\w./=:@%+,-]+$~', $word) === 1 ? $word : \escapeshellarg($word), $command);
         $report = $this->analyse($this->psalm($options), $this->select($paths), \implode(' ', $quoted), !$wholeSuite, $jobs === null ? null : \max(1, (int) $jobs));
-        \fwrite($this->out, $format === 'json' ? $report->json() : $report->text());
+        \fwrite($this->out, $format === 'json' ? $report->json() : $report->text(isset($options['verbose'])));
 
         return $report->exitCode();
     }

@@ -28,3 +28,9 @@ function example_input(): string
 {
     return '';
 }
+
+/** @psalm-pure */
+function example_forbidden_lines(): int
+{
+    return 0;
+}
