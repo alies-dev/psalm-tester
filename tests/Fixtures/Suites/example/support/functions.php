@@ -13,3 +13,9 @@ function example_forbidden(): int
 {
     return 0;
 }
+
+/** @psalm-pure */
+function example_forbidden_lines(): int
+{
+    return 0;
+}
