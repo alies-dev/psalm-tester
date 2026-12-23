@@ -8,14 +8,15 @@ use AliesDev\PsalmTester\IssueFormatter;
 use AliesDev\PsalmTester\Polyfill\EntryPoint;
 use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
 use AliesDev\PsalmTester\ProcessRunner;
+use AliesDev\PsalmTester\PsalmTester;
 
 /**
  * One fresh Psalm process per suite with the polyfill plugin, which writes the receipt.
  *
  * @internal
  * @psalm-import-type Witness from Evidence
- * @psalm-type Live = array{path: string, receipt: string, process: resource|null}
- * @psalm-type Run = array{suite: Suite, config: ConfigCopy, receipt: string, nonce: string, process: resource, stdout: resource, stderr: resource}
+ * @psalm-type Live = array{path: string, receipt: string, scratch: string, process: resource|null}
+ * @psalm-type Run = array{suite: Suite, config: ConfigCopy, receipt: string, scratch: string, nonce: string, process: resource, stdout: resource, stderr: resource}
  */
 final readonly class PolyfillProducer implements Producer
 {
@@ -119,11 +120,22 @@ final readonly class PolyfillProducer implements Producer
 
         $receipt = \sys_get_temp_dir() . '/psalm-tester-receipt-' . \bin2hex(\random_bytes(8)) . '.json';
         $nonce = \bin2hex(\random_bytes(16));
-        $live[$key] = ['path' => $path, 'receipt' => $receipt, 'process' => null];
+        // the run's own cache and temporary directory, as 0.4 gives each Psalm process: a plugin that
+        // writes there cannot race a suite running beside it
+        $scratch = \sys_get_temp_dir() . '/psalm-tester-run-' . \bin2hex(\random_bytes(8));
+        $live[$key] = ['path' => $path, 'receipt' => $receipt, 'scratch' => $scratch, 'process' => null];
+
+        if (!@\mkdir($scratch, 0777, true)) {
+            unset($live[$key]);
+
+            return new Evidence(\sprintf('Failed to create the temporary directory %s for the Psalm run.', $scratch));
+        }
+
         $config = ConfigCopy::write($suite->config, $path, $suite->scope === null ? null : self::scopeTo($suite));
 
         if (\is_string($config)) {
             @\unlink($path);
+            PsalmTester::removeDirectoryRecursive($scratch);
             unset($live[$key]);
 
             return new Evidence($config);
@@ -143,7 +155,7 @@ final readonly class PolyfillProducer implements Producer
             [0 => ['file', $nullDevice, 'r'], 1 => $stdout, 2 => $stderr],
             $pipes,
             $this->projectRoot,
-            [VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce] + \getenv(),
+            [VerifyPlugin::RECEIPT_ENV => $receipt, VerifyPlugin::NONCE_ENV => $nonce, 'XDG_CACHE_HOME' => $scratch, 'TMPDIR' => $scratch, 'TMP' => $scratch, 'TEMP' => $scratch] + \getenv(),
         );
 
         if (!\is_resource($process)) {
@@ -152,7 +164,7 @@ final readonly class PolyfillProducer implements Producer
 
         $live[$key]['process'] = $process;
 
-        return ['suite' => $suite, 'config' => $config, 'receipt' => $receipt, 'nonce' => $nonce, 'process' => $process, 'stdout' => $stdout, 'stderr' => $stderr];
+        return ['suite' => $suite, 'config' => $config, 'receipt' => $receipt, 'scratch' => $scratch, 'nonce' => $nonce, 'process' => $process, 'stdout' => $stdout, 'stderr' => $stderr];
     }
 
     /**
@@ -208,6 +220,7 @@ final readonly class PolyfillProducer implements Producer
 
             @\unlink($run['path']);
             @\unlink($run['receipt']);
+            PsalmTester::removeDirectoryRecursive($run['scratch']);
         }
 
         $live = [];
@@ -271,6 +284,7 @@ final readonly class PolyfillProducer implements Producer
         $receiptJson = \is_file($run['receipt']) ? (string) \file_get_contents($run['receipt']) : null;
         @\unlink($run['receipt']);
         @\unlink($config->path);
+        PsalmTester::removeDirectoryRecursive($run['scratch']);
         $suite = $run['suite'];
 
         // what Psalm says about the copy is about psalm.xml

@@ -337,7 +337,9 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   fixtures and `support/`; a marker of such a kind leaves its fixture unchecked. Run the whole suite before pushing.
   `--whole-suite` analyses the whole suite and only narrows which fixtures are printed; failures elsewhere are then
   counted in one line. Suites run `--jobs=N` at a time (default: the number of CPU cores, `1` runs them one by one),
-  each in its own Psalm process; the output is the same for any `N`, and the worst exit code wins. Each Psalm
+  each in its own Psalm process with its own cache and temporary directory (`XDG_CACHE_HOME`, `TMPDIR`, `TMP`,
+  `TEMP`, removed afterwards), so plugins that write there do not race; the output is the same for any `N`, and the
+  worst exit code wins. Each Psalm
   process takes its own memory (about 0.9 GB per suite for psalm-plugin-laravel), so lower `--jobs` on a small
   machine. Failures read `path:line: ...`, relative to the working
   directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project

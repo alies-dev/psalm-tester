@@ -497,6 +497,21 @@ final class RunTest extends SuiteTestCase
         }
     }
 
+    public function testParallelSuitesHaveTheirOwnCacheAndTemporaryDirectories(): void
+    {
+        $suite = fn(string $type): string => $this->exampleCopy([
+            'psalm.xml' => \str_replace('</plugins>', \sprintf('<pluginClass class="AliesDev\PsalmTester\Tests\Fixtures\SharedStubPlugin"><type value="%s"/></pluginClass></plugins>', $type), self::config()),
+            'fixtures/Shared.php' => \sprintf("<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('%s', shared_value());\n", $type),
+        ]);
+        $suites = [$suite('int'), $suite('string'), $suite('bool'), $suite('float')];
+
+        $one = self::cli(['run', '--jobs=1', ...$suites]);
+        $four = self::cli(['run', '--jobs=4', ...$suites]);
+
+        self::assertSame(0, $one[0], $one[1]);
+        self::assertSame($one, $four);
+    }
+
     public function testSuitesRunInParallelPrintWhatTheyPrintOneAtATime(): void
     {
         $suites = [
