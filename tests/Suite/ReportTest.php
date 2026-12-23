@@ -31,6 +31,29 @@ final class ReportTest extends SuiteTestCase
         self::assertStringContainsString('first line\n  second line\r\n  third line', $report->json());
     }
 
+    public function testVerboseListsEveryInfoOutsideTheSuitesFiles(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/fixtures');
+        \file_put_contents($dir . '/psalm.xml', '<psalm><plugins><pluginClass class="Example\Plugin"/></plugins></psalm>');
+        \file_put_contents($dir . '/fixtures/A.php', "<?php\nfoo(); // error: UndefinedFunction\n");
+        $suite = Suite::load($dir);
+        $verifier = new Verifier($dir);
+        $evidence = new Evidence(null, [
+            new ReportedIssue($suite->fixtures[0], 2, 1, 'UndefinedFunction', 'Function foo does not exist', true),
+            new ReportedIssue($dir . '/vendor/acme/lib/B.php', 3, 1, 'MixedAssignment', 'Unable to determine the type of $a', false),
+            new ReportedIssue($dir . '/vendor/acme/lib/C.php', 7, 1, 'MixedAssignment', "Unable to determine\n  the type of \$b", false),
+        ], '', ['Example\Plugin'], \array_fill_keys($suite->fixtures, true));
+        $report = new Report($verifier, [['result' => $verifier->verify($suite, $evidence, $suite->snapshot(), []), 'display' => null]]);
+
+        self::assertStringContainsString("  note       2 infos that do not affect the verdict (MixedAssignment 2); --verbose lists them.\n", $report->text());
+        self::assertStringContainsString(
+            "  note       Info outside the suite's files: vendor/acme/lib/B.php:3: MixedAssignment: Unable to determine the type of \$a\n"
+            . "  note       Info outside the suite's files: vendor/acme/lib/C.php:7: MixedAssignment: Unable to determine the type of \$b\n",
+            $report->text(true),
+        );
+    }
+
     public function testTheJsonReportListsEveryIssueAndStructuredReasons(): void
     {
         $dir = $this->scratchDir();
