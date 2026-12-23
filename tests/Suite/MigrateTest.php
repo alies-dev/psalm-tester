@@ -385,6 +385,57 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("assertType('43'", (string) \file_get_contents($dir . '/suite/fixtures/Good.php'));
     }
 
+    public function testOnlyTheEditedOfTwoConversionsIsLeftAsItIs(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n\$x = example_answer();\n/** @psalm-check-type-exact \$x = 42 */\n--EXPECT--\n");
+        \file_put_contents($dir . '/phpt/B.phpt', "--FILE--\n<?php\n\$y = 'b';\n/** @psalm-check-type-exact \$y = 'b' */\n--EXPECT--\n");
+        // the converted run edits A only: B's assertType() is of 'b'
+        \putenv('TAMPER=edit-after');
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', '--psalm=tests/bin/psalm-tampering', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Not migrated, the fixture changed after migrate wrote it, so it is left as it is and not counted (1):\n  A.phpt\n", $out);
+        self::assertMatchesRegularExpression('~Not migrated, converted @psalm-check-type could not be verified: \S*fixtures/A.php changed while Psalm analysed the suite \\(1\\):\n  B.phpt\n~', $out);
+        self::assertFileExists($dir . '/suite/fixtures/A.php');
+        self::assertFileDoesNotExist($dir . '/suite/fixtures/B.php');
+        self::assertFileExists($dir . '/suite/psalm.xml');
+    }
+
+    public function testAnOrdinaryFixtureEditedDuringVerificationIsNotCounted(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Good.phpt', "--FILE--\n<?php\n\$x = example_answer();\n/** @psalm-check-type-exact \$x = 42 */\n--EXPECT--\n");
+        // the baseline run edits this one: its comment holds what the wrapper rewrites
+        \file_put_contents($dir . '/phpt/Plain.phpt', "--FILE--\n<?php\n// assertType('42'\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
+        \putenv('TAMPER=edit-after');
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', '--psalm=tests/bin/psalm-tampering', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('Migrated 0 fixtures', $out);
+        self::assertStringContainsString("Not migrated, the fixture changed after migrate wrote it, so it is left as it is and not counted (1):\n  Plain.phpt\n", $out);
+        self::assertFileExists($dir . '/suite/fixtures/Plain.php');
+        self::assertFileExists($dir . '/suite/psalm.xml');
+    }
+
+    public function testASuiteConfigEditedDuringVerificationStays(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Good.phpt', "--FILE--\n<?php\n\$x = example_answer();\n/** @psalm-check-type-exact \$x = 42 */\n--EXPECT--\n");
+        \putenv('TAMPER=edit-config');
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', '--psalm=tests/bin/psalm-tampering', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('Migrated 0 fixtures', $out);
+        self::assertStringContainsString('<!-- edited -->', (string) @\file_get_contents($dir . '/suite/psalm.xml'));
+    }
+
     public function testAnOnLineAnyExpectationBesideAFixedOneOfItsTypeTakesTheOtherIssue(): void
     {
         $dir = $this->scratchDir();
@@ -517,10 +568,18 @@ final class MigrateTest extends SuiteTestCase
         \copy(self::EXAMPLE . '/support/functions.php', $dir . '/suite/support/functions.php');
         $config = (string) \file_get_contents(self::EXAMPLE . '/psalm.xml');
         \preg_match('#<plugins>.*?</plugins>#s', $config, $plugins);
-        \file_put_contents($dir . '/config/plugins.xml', \str_replace('<plugins>', '<plugins xmlns="https://getpsalm.org/schema/config">', $plugins[0]));
         \file_put_contents($dir . '/config/psalm.xml', \str_replace($plugins[0], '<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="plugins.xml"/>', $config));
         \file_put_contents($dir . '/phpt/Forbidden.phpt', "--FILE--\n<?php\n\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
 
+        // an include that is missing yet writes nothing, so the migration can run again once it is there
+        [$exitCode, , $err] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(255, $exitCode, $err);
+        self::assertStringContainsString('has XIncludes that do not expand', $err);
+        self::assertDirectoryDoesNotExist($dir . '/suite/fixtures');
+        self::assertFileDoesNotExist($dir . '/suite/psalm.xml');
+
+        \file_put_contents($dir . '/config/plugins.xml', \str_replace('<plugins>', '<plugins xmlns="https://getpsalm.org/schema/config">', $plugins[0]));
         [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/suite']);
 
         self::assertSame(0, $exitCode, $out);

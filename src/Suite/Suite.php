@@ -20,9 +20,9 @@ final readonly class Suite
      * @param list<string> $support real paths, sorted
      * @param bool $handlesCarrier psalm.xml has an issue handler for the polyfill's PsalmTesterWitness
      * @param bool $reportsInfo false when psalm.xml sets reportInfo to anything but true
-     * @param ?array{paths: list<string>, total: int} $scope a scoped run: the selected fixtures and
-     *     directories inside fixtures/ ($fixtures holds what they select), and how many fixtures the
-     *     suite has; null for the whole suite
+     * @param ?array{paths: list<string>, total: int, others: list<string>} $scope a scoped run: the selected
+     *     fixtures and directories inside fixtures/ ($fixtures holds what they select), how many fixtures
+     *     the suite has and the ones left out, as they were when the suite was loaded; null for the whole suite
      */
     private function __construct(
         public string $directory,
@@ -102,7 +102,7 @@ final readonly class Suite
             return false;
         }));
 
-        return new self($this->directory, $this->config, $this->pluginClasses, $selected, $this->support, $this->handlesCarrier, $this->reportsInfo, ['paths' => $paths, 'total' => \count($this->fixtures)]);
+        return new self($this->directory, $this->config, $this->pluginClasses, $selected, $this->support, $this->handlesCarrier, $this->reportsInfo, ['paths' => $paths, 'total' => \count($this->fixtures), 'others' => \array_values(\array_diff($this->fixtures, $selected))]);
     }
 
     /**

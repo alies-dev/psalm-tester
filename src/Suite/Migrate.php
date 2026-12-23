@@ -103,6 +103,10 @@ final readonly class Migrate
         $ownHandler = [];
         $failures = [];
 
+        $targets = [];
+
+        // every suite's config is built before anything is written: one that cannot be built leaves
+        // nothing behind, so the migration can run again once it is fixed
         foreach ($groups as $key => $group) {
             $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $group['taint'], $used);
 
@@ -113,6 +117,19 @@ final readonly class Migrate
             }
 
             $used[$dir] = true;
+            $targets[$key] = [$dir, $this->suiteConfig($group['config'], $dir, $group['taint'])];
+        }
+
+        foreach ($targets as $key => [$dir, $config]) {
+            $group = $groups[$key];
+            $newConfig = !\file_exists($dir . '/psalm.xml');
+
+            if ($newConfig && ((!\is_dir($dir) && !@\mkdir($dir, 0777, true) && !\is_dir($dir)) || @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config))) {
+                $failures[] = \sprintf('Failed to write %s/psalm.xml, so its %d fixtures were not written.', $dir, \count($group['fixtures']));
+
+                continue;
+            }
+
             $written = [];
 
             foreach ($group['fixtures'] as $relative => $fixture) {
@@ -129,26 +146,9 @@ final readonly class Migrate
                 }
             }
 
+            $path = static fn(string $relative): string => $dir . '/fixtures/' . \substr($relative, 0, -5) . '.php';
+
             if ($written === []) {
-                continue;
-            }
-
-            $config = $this->suiteConfig($group['config'], $dir, $group['taint']);
-            $newConfig = !\file_exists($dir . '/psalm.xml');
-
-            if ($newConfig && @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config)) {
-                $failures[] = \sprintf('Failed to write %s/psalm.xml: its %d fixtures have no config.', $dir, \count($written));
-
-                continue;
-            }
-
-            $converted = \array_filter(\array_intersect_key($group['fixtures'], $written), static fn(array $fixture): bool => $fixture['converted'] !== null);
-            $removed = $this->verifyConversions($dir, $converted, \array_intersect_key($group['fixtures'], $written), $psalm, $skipped);
-            $convertedCount += \count(\array_diff_key($converted, $removed));
-            $deleted = \count($removed);
-
-            if ($deleted === \count($written)) {
-                // every fixture went again: leave no empty suite behind
                 if ($newConfig) {
                     @\unlink($dir . '/psalm.xml');
                     @\rmdir($dir);
@@ -157,12 +157,28 @@ final readonly class Migrate
                 continue;
             }
 
-            foreach (\array_diff_key($written, $removed) as $relative => $_) {
+            $converted = \array_filter(\array_intersect_key($group['fixtures'], $written), static fn(array $fixture): bool => $fixture['converted'] !== null);
+            $notCounted = $this->verifyConversions($dir, $converted, \array_intersect_key($group['fixtures'], $written), $psalm, $skipped);
+            $convertedCount += \count(\array_diff_key($converted, $notCounted));
+            $migrated += \count($written) - \count($notCounted);
+
+            if (\count($notCounted) === \count($written)) {
+                // leave no empty suite behind, yet keep a config someone edited and any fixture left as it is
+                $remaining = \array_filter(\array_keys($written), static fn(string $relative): bool => \file_exists($path($relative)));
+
+                if ($newConfig && $remaining === [] && @\file_get_contents($dir . '/psalm.xml') === $config) {
+                    @\unlink($dir . '/psalm.xml');
+                    @\rmdir($dir);
+                }
+
+                continue;
+            }
+
+            foreach (\array_diff_key($written, $notCounted) as $relative => $_) {
                 $requiring += $group['fixtures'][$relative]['directives'] ? 1 : 0;
                 $skippedHere += $group['fixtures'][$relative]['unmet'] !== null ? 1 : 0;
             }
 
-            $migrated += \count($written) - $deleted;
             $suites[] = $dir;
             $generated = $generated || $newConfig;
 
@@ -641,14 +657,15 @@ final readonly class Migrate
      * goes too. A converted run the suite as a whole leaves unchecked converts nothing: the converted
      * fixtures go and the rest runs again, unconverted. A baseline left unchecked converts nothing.
      *
-     * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
-     * A fixture whose bytes are no longer the ones migrate wrote is neither replaced nor removed: it
-     * is left as it is and not counted.
+     * A fixture whose bytes are no longer the ones migrate wrote (or that is gone), converted or not,
+     * is neither replaced nor removed: it is left as it is and not counted. When the suite changes
+     * during a run, every fixture is checked so; the conversions not yet proved go.
      *
+     * @param array<string, Fixture> $converted relative .phpt path => fixture with a conversion
      * @param array<string, Fixture> $written every fixture migrate wrote into this suite
      * @param array<string, list<string>> $skipped
      * @param-out array<string, list<string>> $skipped
-     * @return array<string, true> the fixtures removed again or left as they are
+     * @return array<string, true> the fixtures not counted: removed again, changed or gone
      */
     private function verifyConversions(string $dir, array $converted, array $written, string $psalm, array &$skipped): array
     {
@@ -660,15 +677,29 @@ final readonly class Migrate
         $removed = [];
         // the bytes migrate last wrote to each fixture
         $expected = \array_map(static fn(array $fixture): string => $fixture['code'], $written);
+        // a fixture that is no longer what migrate wrote is left as it is, and not counted
+        $leave = static function (string $relative) use ($path, &$removed, &$skipped, &$expected): bool {
+            $current = @\file_get_contents($path($relative));
+
+            if ($current === ($expected[$relative] ?? null)) {
+                return false;
+            }
+
+            $removed[$relative] = true;
+            $skipped[$current === false
+                ? 'the fixture is gone after migrate wrote it, so it is not counted'
+                : 'the fixture changed after migrate wrote it, so it is left as it is and not counted'][] = $relative;
+
+            return true;
+        };
         /** @param array<string, mixed> $fixtures */
-        $drop = static function (array $fixtures, string $reason) use ($path, $dir, &$removed, &$skipped, &$expected): void {
+        $drop = static function (array $fixtures, string $reason) use ($leave, $path, $dir, &$removed, &$skipped): void {
             foreach (\array_keys($fixtures) as $relative) {
-                if (@\file_get_contents($path($relative)) !== ($expected[$relative] ?? null)) {
-                    $reason = 'the fixture changed after migrate wrote it, so it is left as it is and not counted';
-                } else {
-                    self::remove($path($relative), $dir);
+                if ($leave($relative)) {
+                    continue;
                 }
 
+                self::remove($path($relative), $dir);
                 $removed[$relative] = true;
                 $skipped[$reason][] = $relative;
             }
@@ -751,6 +782,11 @@ final readonly class Migrate
                 }
             }
         } catch (\RuntimeException|\InvalidArgumentException $e) {
+            // the suite may have changed anywhere: what is not as migrate wrote it stays, uncounted
+            foreach (\array_keys(\array_diff_key($written, $removed)) as $relative) {
+                $leave($relative);
+            }
+
             $drop(\array_diff_key($converted, $removed), 'converted @psalm-check-type could not be verified: ' . $e->getMessage());
         }
 
@@ -1081,32 +1117,15 @@ final readonly class Migrate
 
     private function suiteConfig(string $config, string $suiteDir, bool $taint): string
     {
-        $dom = new \DOMDocument();
-        $dom->preserveWhiteSpace = true;
-        $dom->load($config);
-
         // the suite's config lives elsewhere, where relative includes would not resolve; Psalm reads paths
         // in included elements from the config's directory, so they are rebased with the rest below
-        if ($dom->getElementsByTagNameNS('http://www.w3.org/2001/XInclude', 'include')->length > 0) {
-            $internalErrors = \libxml_use_internal_errors(true);
-            \libxml_clear_errors();
-
-            try {
-                // 1 << 18 is libxml's XML_PARSE_NOBASEFIX, which PHP does not name: no xml:base is added
-                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | 1 << 18);
-
-                foreach (\libxml_get_errors() as $error) {
-                    if ($error->level >= \LIBXML_ERR_ERROR) {
-                        throw new \RuntimeException(\sprintf('The XIncludes of %s do not expand: %s', $config, \trim($error->message)));
-                    }
-                }
-            } finally {
-                \libxml_clear_errors();
-                \libxml_use_internal_errors($internalErrors);
-            }
+        try {
+            $dom = ConfigCopy::expand($config);
+        } catch (\RuntimeException $e) {
+            throw new \RuntimeException(\sprintf('%s %s.', $config, $e->getMessage()), 0, $e);
         }
 
-        $root = $dom->documentElement ?? throw new \RuntimeException(\sprintf('%s has no root element.', $config));
+        $root = $dom->documentElement ?? throw new \LogicException('an expanded document has a root');
         // With resolveFromConfigFile off Psalm read the config's paths from the directory 0.4 ran
         // in; the suite's config resolves every path from its own directory.
         // Psalm reads a boolean attribute as true only for "true" and "1".

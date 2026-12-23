@@ -17,10 +17,16 @@ declare(strict_types=1);
 //   edit-after    rewrites assertType('42' as assertType('43' (same offsets) once Psalm is done
 //   exit2         turns a clean exit into exit code 2 with only a stderr reason, as minTypeCoverage does
 //   severity      reports every error with the severity "ERROR"
+//   edit-config   appends a comment to the suite's psalm.xml once Psalm is done
+//   vanish        moves the suite's fixtures/ away once Psalm is done
+//   crash         crashes as Psalm 7 does: writes crash-*.txt to its cache directory and prints its path
 
 $args = \array_slice($argv, 1);
 $env = \getenv();
 $tamper = (string) \getenv('TAMPER');
+$at = \array_search('-c', $args, true);
+// the directory of the config copy, the suite's, when Psalm analyses one
+$suite = $at === false ? null : \dirname((string) ($args[$at + 1] ?? ''));
 
 if ($tamper === 'no-polyfill') {
     $config = (string) ($args[(int) \array_search('-c', $args, true) + 1] ?? '');
@@ -35,6 +41,13 @@ if ($tamper === 'no-polyfill') {
 
     $worker = \proc_open([\PHP_BINARY, '-r', 'file_put_contents((string) getenv("WORKER_PID"), getmypid() . "\\n", FILE_APPEND | LOCK_EX); sleep(60);'], [], $pipes);
     exit(\is_resource($worker) ? \proc_close($worker) : 1);
+} elseif ($tamper === 'crash') {
+    $directory = \getenv('XDG_CACHE_HOME') . '/psalm';
+    @\mkdir($directory, 0777, true);
+    $report = $directory . '/crash-20991231-235959-' . \getmypid() . '.txt';
+    \file_put_contents($report, "Psalm crashed\n");
+    \fwrite(\STDERR, "Psalm crashed.\nFull report: " . $report . "\n");
+    exit(1);
 } elseif ($tamper === 'nonce') {
     $env['PSALM_TESTER_NONCE'] = 'another-invocation';
 }
@@ -73,6 +86,16 @@ switch ($tamper) {
     case 'edit-after':
         foreach ($completed as $file) {
             \file_put_contents($file, \str_replace("assertType('42'", "assertType('43'", (string) \file_get_contents($file)));
+        }
+        break;
+    case 'edit-config':
+        if ($suite !== null) {
+            \file_put_contents($suite . '/psalm.xml', "<!-- edited -->\n", \FILE_APPEND);
+        }
+        break;
+    case 'vanish':
+        if ($suite !== null) {
+            \rename($suite . '/fixtures', $suite . '/fixtures-gone');
         }
         break;
     case 'exit2':
