@@ -713,6 +713,19 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
     }
 
+    public function testAScopedSuiteThatVanishesDuringTheRunIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Plain.php' => "<?php\n\necho example_answer();\n"]);
+        \putenv('TAMPER=vanish');
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, '--format=json', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        /** @var array{suites: list<array{problems: list<array{message: string}>}>} $report */
+        $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('is not a suite: it needs psalm.xml and fixtures/. while Psalm analysed the suite', \implode("\n", \array_column($report['suites'][0]['problems'], 'message')));
+    }
+
     public function testAScopedNoIssuesFixturePassesWhenTheSuiteHasAControlElsewhere(): void
     {
         // like psalm-plugin-laravel's BuilderExpressionColumnTest: no marker, no assertType()

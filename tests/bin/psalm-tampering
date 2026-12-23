@@ -17,6 +17,7 @@ declare(strict_types=1);
 //   edit-after    rewrites assertType('42' as assertType('43' (same offsets) once Psalm is done
 //   exit2         turns a clean exit into exit code 2 with only a stderr reason, as minTypeCoverage does
 //   severity      reports every error with the severity "ERROR"
+//   vanish        moves the suite's fixtures/ away once Psalm is done
 //   crash         crashes as Psalm 7 does: writes crash-*.txt to its cache directory and prints its path
 
 $args = \array_slice($argv, 1);
@@ -82,6 +83,10 @@ switch ($tamper) {
         foreach ($completed as $file) {
             \file_put_contents($file, \str_replace("assertType('42'", "assertType('43'", (string) \file_get_contents($file)));
         }
+        break;
+    case 'vanish':
+        $suite = \dirname((string) ($args[(int) \array_search('-c', $args, true) + 1] ?? ''));
+        \rename($suite . '/fixtures', $suite . '/fixtures-gone');
         break;
     case 'exit2':
         if ($exitCode === 0) {

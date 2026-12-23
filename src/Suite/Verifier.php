@@ -184,8 +184,9 @@ final readonly class Verifier
      */
     private static function controlOutsideScope(Suite $suite): bool
     {
-        foreach (Suite::load($suite->directory)->fixtures as $fixture) {
-            if (!\in_array($fixture, $suite->fixtures, true) && SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
+        // the fixtures known before the run: the suite may be gone by now, which the drift reports
+        foreach ($suite->scope['others'] ?? [] as $fixture) {
+            if (SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
                 return true;
             }
         }
