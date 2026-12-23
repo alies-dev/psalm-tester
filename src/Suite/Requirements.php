@@ -29,7 +29,8 @@ final class Requirements
 
     /**
      * The fixtures of a suite whose requirements do not hold, with the first one that does not; or,
-     * when fixtures have requirements and nothing can answer them, why.
+     * when fixtures have requirements and nothing can answer them, why. A scoped suite's fixtures left
+     * out are answered too, in the same process: only one whose requirements hold is a positive control.
      *
      * @param array<string, string> $sources real path => contents, as the run reads them
      * @return array<string, string>|string real path => reason, or why nothing can be answered
@@ -38,8 +39,8 @@ final class Requirements
     {
         $byFixture = [];
 
-        foreach ($suite->fixtures as $fixture) {
-            $requirements = SourceIndex::fromContents($sources[$fixture] ?? '')->requirements;
+        foreach ([...$suite->fixtures, ...$suite->scope['others'] ?? []] as $fixture) {
+            $requirements = SourceIndex::fromContents($sources[$fixture] ?? (string) @\file_get_contents($fixture))->requirements;
 
             if ($requirements !== []) {
                 $byFixture[$fixture] = $requirements;

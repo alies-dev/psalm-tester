@@ -129,7 +129,9 @@ final readonly class Verifier
 
             if (isset($skipped[$file])) {
                 $details = [];
-                $files[$file] = new FileResult($file, false, $index, [], $this->sourceFailures($file, $index, true, $details), [], [], [], $skipped[$file], $details);
+                $failures = $this->sourceFailures($file, $index, true, $details);
+                $details[] = ['kind' => 'skipped', 'line' => self::requirementLine($index, $skipped[$file]), 'message' => $skipped[$file]];
+                $files[$file] = new FileResult($file, false, $index, [], $failures, [], [], [], $skipped[$file], $details);
 
                 // fail closed: a fixture left out must leave no trace in the run
                 if (isset($evidence->completed[$file]) || isset($evidence->witnesses[$file]) || isset($evidence->unconfirmed[$file]) || isset($reportedFiles[$file])) {
@@ -158,11 +160,12 @@ final readonly class Verifier
         }
 
         if (!$positiveControl && $scoped) {
-            $positiveControl = self::controlOutsideScope($suite);
+            $positiveControl = self::controlOutsideScope($suite, $skipped);
         }
 
-        // with every fixture skipped nothing ran, which the evidence says already
-        if (!$positiveControl && \array_diff($suite->fixtures, \array_keys($skipped)) !== []) {
+        // with every fixture skipped nothing ran, which the evidence says already; a suite without
+        // fixtures has no control
+        if (!$positiveControl && ($suite->fixtures === [] || \array_diff($suite->fixtures, \array_keys($skipped)) !== [])) {
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'No positive control: no fixture has an `// error:` marker or an assertType() call, so a rule that stopped running would still pass.'];
         }
 
@@ -199,14 +202,16 @@ final readonly class Verifier
     }
 
     /**
-     * Whether a fixture the scoped run left out has an expectation: the suite's positive control, read
-     * from the source alone.
+     * Whether a fixture the scoped run left out has an expectation and its requirements hold: the
+     * suite's positive control, read from the source alone.
+     *
+     * @param array<string, string> $skipped the fixtures whose requirements do not hold, those left out included
      */
-    private static function controlOutsideScope(Suite $suite): bool
+    private static function controlOutsideScope(Suite $suite, array $skipped): bool
     {
         // the fixtures known before the run: the suite may be gone by now, which the drift reports
         foreach ($suite->scope['others'] ?? [] as $fixture) {
-            if (SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
+            if (!isset($skipped[$fixture]) && SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
                 return true;
             }
         }
@@ -249,6 +254,26 @@ final readonly class Verifier
         }
 
         return $failures;
+    }
+
+    /**
+     * The line of the directive a skip reason ("requires <what>, ...") is about, or null.
+     */
+    private static function requirementLine(SourceIndex $index, string $reason): ?int
+    {
+        foreach ($index->requirements as $requirement) {
+            $what = match ($requirement['kind']) {
+                'package', 'php' => $requirement['name'],
+                'extension' => 'ext-' . $requirement['name'],
+                default => $requirement['kind'] . ' ' . $requirement['name'],
+            };
+
+            if (\preg_match('/^requires ' . \preg_quote($what, '/') . '[ ,]/', $reason) === 1) {
+                return $requirement['line'];
+            }
+        }
+
+        return null;
     }
 
     public function relative(string $path): string

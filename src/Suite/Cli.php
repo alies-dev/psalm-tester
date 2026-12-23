@@ -142,7 +142,7 @@ final readonly class Cli
 
             if (!\is_string($skip)) {
                 $analysed[$i] = $suite;
-                $leftOut[] = \array_keys($skip);
+                $leftOut[] = \array_keys(\array_intersect_key($skip, \array_flip($suite->fixtures)));
             }
         }
 

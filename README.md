@@ -310,10 +310,12 @@ acme_count('x');
   beside it ignores the file for that run; `psalm.xml` itself is never changed) and does not fail, though its
   malformed markers and placeholders still do. Requirements are answered for the Composer installation the
   analysing Psalm (`--psalm`) belongs to, in one child PHP process per suite that loads only its `vendor/autoload.php`:
-  Composer's `InstalledVersions` (with `composer/semver` for constraints), `PHP_VERSION`, `extension_loaded()` and
-  `phpversion()` for extensions, and `class_exists()`,
-  `interface_exists()`, `trait_exists()` and `enum_exists()` there, from the project's directory; never
-  psalm-tester's own process. A suite with requirements is unchecked when the Psalm binary is not in a Composer
+  Composer's `InstalledVersions` (with `composer/semver` for constraints), `PHP_VERSION` and the loaded extensions
+  with their `phpversion()`, and `class_exists()`, `interface_exists()`, `trait_exists()` and `enum_exists()` there,
+  from the project's directory; never psalm-tester's own process. PHP and extensions go by Composer's platform
+  names: `ext-zend-opcache` is Zend OPcache, and a distribution's version suffix is dropped (`8.2.7-1+deb12u1` is
+  `8.2.7`), as Composer does. In a scoped run the fixtures left out are answered too: one that would be skipped
+  is no positive control. A suite with requirements is unchecked when the Psalm binary is not in a Composer
   `vendor/`, when the path as given and its real path lie in two different ones, or when the child gives no complete
   answer (anything it throws, such as a class that fails to load, is no answer). A suite whose
   fixtures are all skipped is unchecked, and a skipped fixture that still shows up in Psalm's run fails the suite.
@@ -469,7 +471,8 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   `text`), `unexpected_issue` and `unexpected_info` (`column`, `type`, `issue_message`), `malformed_marker`
   (`comment`, `problem`), `whole_suite_marker` (`type`, `text`), and without extra fields `assert_type_not_analysed`,
   `assert_type_unconfirmed`, `assert_type_in_string`, `assert_type_unreadable_call`, `placeholder_marker`,
-  `not_analysed`, `not_parsed` and `nothing_proved`.
+  `placeholder_assert_type`, `requires_in_support`, `not_analysed`, `not_parsed` and `nothing_proved`. A skipped
+  fixture has a `skipped` detail: its reason, at the line of the directive that does not hold.
 
 ### Exit codes
 

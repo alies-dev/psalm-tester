@@ -674,6 +674,53 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString("  PASS       fixtures/Json.php\n", $out);
     }
 
+    public function testASuiteWithoutFixturesIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy();
+
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
+    }
+
+    public function testAScopedRunsControlIsNoFixtureThatIsSkipped(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Plain.php' => "<?php\n\necho example_answer();\n",
+            'fixtures/Old.php' => "<?php\n// psalm-tester: requires php <7\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+        ]);
+
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
+    }
+
+    public function testTheJsonReportGivesTheReasonOfASkippedFixture(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Missing.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n"]);
+
+        [$exitCode, $out] = self::cli(['run', '--format=json', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        /** @var array{suites: list<array{files: list<array{file: string, details: list<array<string, mixed>>}>}>} $report */
+        $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
+        $details = \array_values(\array_filter(\array_column($report['suites'][0]['files'], 'details', 'file'), static fn(string $file): bool => \str_ends_with($file, 'fixtures/Missing.php'), \ARRAY_FILTER_USE_KEY))[0];
+        self::assertSame(
+            [['kind' => 'skipped', 'line' => 3, 'message' => 'requires acme/not-installed, which is not installed']],
+            \array_map(static fn(array $detail): array => \array_diff_key($detail, ['file' => true]), $details),
+        );
+    }
+
     public function testSkippedFixturesJoinTheIgnoreFilesPsalmReads(): void
     {
         $suite = $this->exampleCopy([
