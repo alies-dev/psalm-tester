@@ -13,7 +13,6 @@ use Psalm\Internal\Type\Comparator\UnionTypeComparator;
 use Psalm\Internal\Type\TypeExpander;
 use Psalm\Internal\Type\TypeParser;
 use Psalm\Internal\Type\TypeTokenizer;
-use Psalm\Issue\PluginIssue;
 use Psalm\IssueBuffer;
 use Psalm\Plugin\EventHandler\AfterAnalysisInterface;
 use Psalm\Plugin\EventHandler\AfterFileAnalysisInterface;
@@ -32,11 +31,10 @@ use Psalm\Type;
 use Psalm\Type\Union;
 
 /**
- * The polyfill producer's Psalm side, loaded with `psalm --plugin=<this file>`: Psalm registers the
- * hooks of the first class declared here. It knows Psalm\Testing\assertType() without a declaration,
- * records a witness for every analysed call, the project files whose analysis completed as roots,
- * the issues Psalm held back from the report and the result of its policies, and writes them as a
- * receipt to PSALM_TESTER_RECEIPT once the analysis is over.
+ * The polyfill producer's Psalm side, registered by EntryPoint. It knows Psalm\Testing\assertType()
+ * without a declaration, records a witness for every analysed call, the project files whose
+ * analysis completed as roots, the issues Psalm held back from the report and the result of its
+ * policies, and writes them as a receipt to PSALM_TESTER_RECEIPT once the analysis is over.
  *
  * A witness counts only when an issue on that call would: outside a recording pass it is taken as
  * is; inside one (a loop pass, a trial analysis) it is recorded as a PsalmTesterWitness info issue,
@@ -218,7 +216,7 @@ final class VerifyPlugin implements
 
         foreach ($config->getPluginClasses() as $entry) {
             // initializePlugins() invoked every entry point class or failed the run before analysis.
-            if (\is_a($entry['class'], PluginEntryPointInterface::class, true)) {
+            if ($entry['class'] !== EntryPoint::class && \is_a($entry['class'], PluginEntryPointInterface::class, true)) {
                 $plugins[] = $entry['class'];
             }
         }
@@ -365,15 +363,3 @@ final class VerifyPlugin implements
         }
     }
 }
-
-/**
- * Carries one witness found in a recording pass, so it survives exactly when an issue on that call
- * would (the final pass of a loop, not the discarded ones). It is info level, so it never counts as
- * an error or throws; VerifyPlugin takes every carrier out of the buffer after each file.
- *
- * Declared here, after the plugin class Psalm registers, so the plugin file needs no autoloader:
- * `--psalm` may point at a Psalm installed in another project.
- *
- * @internal
- */
-final class PsalmTesterWitness extends PluginIssue {}
