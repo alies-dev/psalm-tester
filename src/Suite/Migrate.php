@@ -311,9 +311,15 @@ final readonly class Migrate
         }
 
         $markers = [];
+        $fixedTypes = \array_column(\array_filter($fixture['expected'], static fn(array $expected): bool => $expected['line'] !== null), 'type', 'type');
 
         foreach ($fixture['expected'] as $expected) {
             $line = $expected['line'];
+
+            // a fixed row may take the very issue the `on line %d` row is matched to here
+            if ($line === null && isset($fixedTypes[$expected['type']])) {
+                throw new \DomainException('an issue `on line %d` of a type a fixed-line expectation has too, so it is not certain which issue is its own');
+            }
 
             if ($line === null) {
                 $candidates = \array_values(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $expected['type'] && self::matches($expected['message'], $issue->message)));

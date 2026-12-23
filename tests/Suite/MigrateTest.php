@@ -208,6 +208,18 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("assertType('43'", (string) \file_get_contents($dir . '/suite/fixtures/Good.php'));
     }
 
+    public function testAnOnLineAnyExpectationBesideAFixedOneOfItsTypeIsLeftOut(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Shared.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("Not migrated, an issue `on line %d` of a type a fixed-line expectation has too, so it is not certain which issue is its own (1):\n  Shared.phpt\n", $out);
+    }
+
     public function testAMentionOfTheTagOutsideADocblockIsNoConversion(): void
     {
         $dir = $this->scratchDir();
