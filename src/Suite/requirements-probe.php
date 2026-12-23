@@ -30,6 +30,8 @@ try {
         throw new RuntimeException('no requirements to answer');
     }
 
+    $platform = require __DIR__ . '/requirements-platform.php';
+
     /** @var mixed $requirement */
     foreach ($requirements as $requirement) {
         /** @var mixed $kind */
@@ -44,17 +46,18 @@ try {
         }
 
         if ($kind === 'php') {
-            $answers[] = Composer\Semver\Semver::satisfies(PHP_VERSION, (string) $constraint) ? null : sprintf('requires php %s, running: %s', (string) $constraint, PHP_VERSION);
+            $answers[] = Composer\Semver\Semver::satisfies($platform['version'](PHP_VERSION), (string) $constraint) ? null : sprintf('requires php %s, running: %s', (string) $constraint, PHP_VERSION);
 
             continue;
         }
 
         if ($kind === 'extension') {
-            $version = phpversion($name);
+            $loaded = $platform['extension']($name);
+            $version = $loaded === null ? false : phpversion($loaded);
 
-            if (!extension_loaded($name)) {
+            if ($loaded === null) {
                 $answers[] = sprintf('requires ext-%s%s, which is not loaded', $name, $constraint === null ? '' : ' ' . $constraint);
-            } elseif ($constraint !== null && ($version === false || !Composer\Semver\Semver::satisfies($version, $constraint))) {
+            } elseif ($constraint !== null && ($version === false || !Composer\Semver\Semver::satisfies($platform['version']($version), $constraint))) {
                 $answers[] = sprintf('requires ext-%s %s, loaded: %s', $name, $constraint, $version === false ? 'no version' : $version);
             } else {
                 $answers[] = null;

@@ -67,12 +67,13 @@ final class SourceIndexTest extends TestCase
 
     public function testPlatformRequirementsAreDirectivesToo(): void
     {
-        $index = SourceIndex::fromContents("<?php\n// psalm-tester: requires php ^8.2\n// psalm-tester: requires ext-json\n# psalm-tester: requires ext-intl >=1.0\n// psalm-tester: requires php\n");
+        $index = SourceIndex::fromContents("<?php\n// psalm-tester: requires php ^8.2\n// psalm-tester: requires ext-json\n# psalm-tester: requires ext-intl >=1.0\n// psalm-tester: requires ext-zend-opcache\n// psalm-tester: requires php\n");
 
         self::assertSame([
             ['kind' => 'php', 'name' => 'php', 'constraint' => '^8.2'],
             ['kind' => 'extension', 'name' => 'json', 'constraint' => null],
             ['kind' => 'extension', 'name' => 'intl', 'constraint' => '>=1.0'],
+            ['kind' => 'extension', 'name' => 'zend-opcache', 'constraint' => null],
         ], \array_map(static fn(array $requirement): array => ['kind' => $requirement['kind'], 'name' => $requirement['name'], 'constraint' => $requirement['constraint']], $index->requirements));
         self::assertSame(['expected `psalm-tester: requires php <constraint>`'], \array_column($index->malformed, 'problem'));
     }

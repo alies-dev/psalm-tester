@@ -612,14 +612,10 @@ final class SkipIfScript
             return null;
         }
 
-        $package = $left->getArgs()[0] ?? null;
-
-        if ($package === null || ($package->name !== null && $package->name->toString() !== 'packageName')) {
-            return null;
-        }
-
         try {
-            return $this->string($package->value, $variables, $class, $depth);
+            $package = self::bind($left->getArgs(), ['packageName', 'includeDevRequirements'], 'InstalledVersions::isInstalled')['packageName'] ?? null;
+
+            return $package === null ? null : $this->string($package, $variables, $class, $depth);
         } catch (\DomainException) {
             return null;
         }
@@ -644,6 +640,11 @@ final class SkipIfScript
     {
         if (!$this->bootstrapped) {
             throw new \DomainException('--SKIPIF-- tests the project before it includes vendor/autoload.php, so 0.4 ran it without the project\'s classes');
+        }
+
+        // a platform package (ext-json, php) is no Composer package a `requires` directive names
+        if ($atom['kind'] === 'package' && \preg_match('~^' . SourceIndex::PACKAGE . '$~', $atom['name']) !== 1) {
+            throw new \DomainException(\sprintf('--SKIPIF-- tests the Composer package %s, which a `requires` directive cannot name: it is no vendor/package', $atom['name']));
         }
 
         $index = \array_search($atom, $this->atoms, true);

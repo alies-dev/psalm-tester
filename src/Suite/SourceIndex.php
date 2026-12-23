@@ -31,6 +31,8 @@ use Composer\Semver\VersionParser;
 final readonly class SourceIndex
 {
     public const PLACEHOLDER = '?';
+    /** A Composer package name, vendor/package, as Composer validates it */
+    public const PACKAGE = '[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*';
     private const FUNCTION = 'psalm\\testing\\asserttype';
 
     /**
@@ -222,14 +224,14 @@ final readonly class SourceIndex
         }
 
         // the running PHP and its extensions, by Composer's platform names: php, ext-<name>
-        if (\preg_match('/^requires\s+(php|ext-([A-Za-z0-9_]+))(?:\s+(.+))?$/', $directive, $platform) === 1) {
+        if (\preg_match('/^requires\s+(php|ext-([A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*))(?:\s+(.+))?$/', $directive, $platform) === 1) {
             $kind = $platform[1] === 'php' ? 'php' : 'extension';
             $constraint = isset($platform[3]) ? \trim($platform[3]) : null;
 
             if ($kind === 'php' && $constraint === null) {
                 return 'expected `psalm-tester: requires php <constraint>`';
             }
-        } elseif (\preg_match('~^requires\s+([a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*)(?:\s+(.+))?$~', $directive, $match) === 1) {
+        } elseif (\preg_match('~^requires\s+(' . self::PACKAGE . ')(?:\s+(.+))?$~', $directive, $match) === 1) {
             $kind = 'package';
             $constraint = isset($match[2]) ? \trim($match[2]) : null;
         } else {
