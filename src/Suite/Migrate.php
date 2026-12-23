@@ -736,6 +736,28 @@ final readonly class Migrate
         $dom = new \DOMDocument();
         $dom->preserveWhiteSpace = true;
         $dom->load($config);
+
+        // the suite's config lives elsewhere, where relative includes would not resolve; Psalm reads paths
+        // in included elements from the config's directory, so they are rebased with the rest below
+        if ($dom->getElementsByTagNameNS('http://www.w3.org/2001/XInclude', 'include')->length > 0) {
+            $internalErrors = \libxml_use_internal_errors(true);
+            \libxml_clear_errors();
+
+            try {
+                // 1 << 18 is libxml's XML_PARSE_NOBASEFIX, which PHP does not name: no xml:base is added
+                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | 1 << 18);
+
+                foreach (\libxml_get_errors() as $error) {
+                    if ($error->level >= \LIBXML_ERR_ERROR) {
+                        throw new \RuntimeException(\sprintf('The XIncludes of %s do not expand: %s', $config, \trim($error->message)));
+                    }
+                }
+            } finally {
+                \libxml_clear_errors();
+                \libxml_use_internal_errors($internalErrors);
+            }
+        }
+
         $root = $dom->documentElement ?? throw new \RuntimeException(\sprintf('%s has no root element.', $config));
         // With resolveFromConfigFile off Psalm read the config's paths from the directory 0.4 ran
         // in; the suite's config resolves every path from its own directory.

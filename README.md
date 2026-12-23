@@ -21,7 +21,8 @@ New in 1.0: suites of plain PHP fixtures checked by `vendor/bin/psalm-tester`, s
 composer require --dev alies-dev/psalm-tester
 ```
 
-Requires PHP 8.2+ and PHPUnit 11, 12 or 13; installs Psalm 6.10+ or 7.
+Requires PHP 8.2+ with `ext-dom`, `ext-libxml`, `ext-simplexml` and `ext-tokenizer`, and PHPUnit 11, 12 or 13;
+installs Psalm 6.10+ or 7. `ext-pcntl` is suggested: with it an interrupted suite run removes its files.
 
 A fixture, `tests/Psalm/phpt/array_values.phpt`:
 
@@ -243,7 +244,8 @@ to PHPUnit. `Phpt::fromFile()` loads a fixture.
 
 ## 1.0 suites
 
-`vendor/bin/psalm-tester` checks a Psalm plugin against suites of plain PHP fixtures, on Psalm 6.10 and 7. Psalm
+`vendor/bin/psalm-tester` checks a Psalm plugin against suites of plain PHP fixtures, on Psalm 6.10 and 7 (suites are
+not supported on Windows yet). Psalm
 analyses each suite once, in place and as a project, with a polyfill plugin that reports which files it analysed and
 what each `assertType()` saw. Nothing passes without that report. The polyfill is a `<pluginClass>` in a copy of the
 suite's psalm.xml (its XIncludes expanded) written for the run beside the file psalm.xml resolves to
@@ -337,7 +339,9 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   fixtures and `support/`; a marker of such a kind leaves its fixture unchecked. Run the whole suite before pushing.
   `--whole-suite` analyses the whole suite and only narrows which fixtures are printed; failures elsewhere are then
   counted in one line. Suites run `--jobs=N` at a time (default: the number of CPU cores, `1` runs them one by one),
-  each in its own Psalm process; the output is the same for any `N`, and the worst exit code wins. Each Psalm
+  each in its own Psalm process with its own cache and temporary directory (`XDG_CACHE_HOME`, `TMPDIR`, `TMP`,
+  `TEMP`, removed afterwards), so plugins that write there do not race; the output is the same for any `N`, and the
+  worst exit code wins. Each Psalm
   process takes its own memory (about 0.9 GB per suite for psalm-plugin-laravel), so lower `--jobs` on a small
   machine. Failures read `path:line: ...`, relative to the working
   directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
@@ -380,6 +384,49 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   assigns or calls, on a fetch `assertType()` cannot take, or that the original expects to fail. The results depend
   on where the suite runs: run `migrate` in an environment where that suite can run (`COMPOSER`, the application's
   bootstrap and the like).
+
+### JSON report
+
+`run --format=json` prints one object; `version` changes when a reader would break.
+
+```json
+{
+  "version": 1,
+  "exit": 2,
+  "suites": [
+    {
+      "suite": "tests/psalm/default",
+      "psalm": "7.45.2@...",
+      "verdict": "fail",
+      "exit": 2,
+      "scope": null,
+      "problems": [{"verdict": "fail", "message": "..."}],
+      "not_checked": [],
+      "notes": [],
+      "issues": [
+        {"file": "tests/psalm/default/fixtures/Count.php", "line": 4, "column": 1, "severity": "error",
+         "type": "AcmeForbiddenCall", "message": "...", "match": "marker"}
+      ],
+      "files": [
+        {"file": "tests/psalm/default/fixtures/Count.php", "kind": "fixture", "verdict": "fail", "displayed": true,
+         "reasons": ["...prose..."], "notes": [],
+         "details": [{"file": "...", "kind": "assert_type", "line": 3, "message": "...prose...",
+                      "verdict": "different", "expected": "int", "actual": "string"}]}
+      ]
+    }
+  ]
+}
+```
+
+- `issues` holds every issue Psalm reported, with `match`: `marker` (a marker took it), `unexpected` (in a fixture
+  or support file, no marker took it), `outside` (outside the suite's files) or `not_checked` (left to the whole
+  suite by a scoped run). `scope` is `{"fixtures": N, "total": M}` for a scoped run.
+- `details` gives each reason with its `kind`, `line` (or `null`) and the prose `message`, plus fields of its kind:
+  `assert_type` (`verdict`, `expected`, `actual`), `assert_type_conflict` (`actual`, a list), `missing_issue` (`type`,
+  `text`), `unexpected_issue` and `unexpected_info` (`column`, `type`, `issue_message`), `malformed_marker`
+  (`comment`, `problem`), `whole_suite_marker` (`type`, `text`), and without extra fields `assert_type_not_analysed`,
+  `assert_type_unconfirmed`, `assert_type_in_string`, `assert_type_unreadable_call`, `placeholder_marker`,
+  `not_analysed`, `not_parsed` and `nothing_proved`.
 
 ### Exit codes
 

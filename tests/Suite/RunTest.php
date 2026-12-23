@@ -250,6 +250,8 @@ final class RunTest extends SuiteTestCase
 
         yield 'a polyfill Psalm cannot autoload' => ['unloadable', [], 255, 'Psalm could not load the polyfill plugin AliesDev\PsalmTester\Polyfill\EntryPoint: install this psalm-tester in the project'];
 
+        yield 'an issue of an unknown severity' => ['severity', [], 255, 'with the severity "ERROR", which is neither error nor info, so its report cannot be read.'];
+
         yield 'a receipt of another invocation' => ['nonce', [], 255, 'The receipt belongs to another invocation.'];
 
         yield 'a receipt of another schema' => ['schema', [], 255, 'The receipt is not one this psalm-tester reads: schema 99'];
@@ -402,6 +404,12 @@ final class RunTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString("  PASS       fixtures/Shared.php\n", $out);
         self::assertSame([], \glob($dir . '/config/.psalm-tester-*.xml'));
+
+        // the suite's psalm.xml selects that suite, not the directory the link points to
+        [$exitCode, $out] = self::cli(['run', $suite . '/psalm.xml']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Shared.php\n", $out);
     }
 
     public function testWhatPsalmSaysAboutTheConfigPointsAtPsalmXml(): void
@@ -497,6 +505,21 @@ final class RunTest extends SuiteTestCase
         }
     }
 
+    public function testParallelSuitesHaveTheirOwnCacheAndTemporaryDirectories(): void
+    {
+        $suite = fn(string $type): string => $this->exampleCopy([
+            'psalm.xml' => \str_replace('</plugins>', \sprintf('<pluginClass class="AliesDev\PsalmTester\Tests\Fixtures\SharedStubPlugin"><type value="%s"/></pluginClass></plugins>', $type), self::config()),
+            'fixtures/Shared.php' => \sprintf("<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('%s', shared_value());\n", $type),
+        ]);
+        $suites = [$suite('int'), $suite('string'), $suite('bool'), $suite('float')];
+
+        $one = self::cli(['run', '--jobs=1', ...$suites]);
+        $four = self::cli(['run', '--jobs=4', ...$suites]);
+
+        self::assertSame(0, $one[0], $one[1]);
+        self::assertSame($one, $four);
+    }
+
     public function testSuitesRunInParallelPrintWhatTheyPrintOneAtATime(): void
     {
         $suites = [
@@ -530,6 +553,56 @@ final class RunTest extends SuiteTestCase
         yield 'a file that is not a fixture' => [['run', '{suite}/notes.md'], 'selects no fixture of suite'];
 
         yield 'an option of another command' => [['run', '--config=psalm.xml', '{suite}'], 'run takes no --config option.'];
+
+        yield 'an option without its value' => [['run', '{suite}', '--psalm'], '--psalm needs a value.'];
+    }
+
+    public function testOptionsTakeTheirValueAfterASpaceToo(): void
+    {
+        [$exitCode, $out] = self::cli(['run', '--format', 'json', '--psalm', 'vendor/bin/psalm', '--jobs', '2', $this->exampleCopy()]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertSame(0, \json_decode($out, true, flags: \JSON_THROW_ON_ERROR)['exit']);
+    }
+
+    public function testHelpWinsOverOtherOptions(): void
+    {
+        [$exitCode, $out] = self::cli(['run', '--jobs=2', '--help']);
+
+        self::assertSame(0, $exitCode);
+        self::assertStringContainsString('Usage:', $out);
+    }
+
+    public function testAFixtureThatCannotBeReadIsOneLineAndUnchecked(): void
+    {
+        $suite = $this->exampleCopy();
+        \chmod($suite . '/fixtures/Answer.php', 0);
+
+        try {
+            if (\is_readable($suite . '/fixtures/Answer.php')) {
+                self::markTestSkipped('This user can read a file without permissions.');
+            }
+
+            [$exitCode, $out, $err] = self::cli(['run', $suite]);
+        } finally {
+            \chmod($suite . '/fixtures/Answer.php', 0644);
+        }
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertSame(\sprintf("psalm-tester: Failed to read %s/fixtures/Answer.php.\n", $suite), $err);
+    }
+
+    public function testARunThatProvedNothingSaysSoOnce(): void
+    {
+        \putenv('TAMPER=no-polyfill');
+
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $this->exampleCopy()]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringNotContainsString('The suite run proved nothing, see the suite problem.', $out);
+        // the files with nothing else to say share one line
+        self::assertSame(1, \preg_match('/^  UNCHECKED  \\d+ files: the suite run proved nothing \\(see the suite problem\\)\\.$/m', $out), $out);
+        self::assertSame(1, \substr_count($out, 'Psalm wrote no receipt'), $out);
     }
 
     /**
@@ -625,6 +698,27 @@ final class RunTest extends SuiteTestCase
 
         self::assertStringContainsString("  Scoped run: Psalm analysed 1 of the suite's 5 fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
         self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
+    }
+
+    public function testAScopedNoIssuesFixturePassesWhenTheSuiteHasAControlElsewhere(): void
+    {
+        // like psalm-plugin-laravel's BuilderExpressionColumnTest: no marker, no assertType()
+        $suite = $this->exampleCopy(['fixtures/Plain.php' => "<?php\n\necho example_answer();\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Plain.php\n", $out);
+
+        // without a control anywhere in the suite it stays unchecked
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
     }
 
     public function testAScopedRunStillFailsClosedOnItsOwnFixture(): void

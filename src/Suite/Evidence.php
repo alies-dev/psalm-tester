@@ -19,7 +19,8 @@ final readonly class Evidence
      * @param array<string, true> $completed real paths of the files whose analysis completed
      * @param array<string, array<int, list<Witness>>> $witnesses real path => call offset => witnesses
      * @param array<string, array<int, true>> $unconfirmed calls analysed in a pass Psalm records whose witness from that pass never came back
-     * @param list<string> $problems mismatches of the run itself: a failed policy, an exit code no issue explains
+     * @param list<string> $problems mismatches of the run itself: an exit code no issue explains
+     * @param list<string> $policies failed policies about the whole project, such as minTypeCoverage
      */
     public function __construct(
         public ?string $failure,
@@ -30,5 +31,6 @@ final readonly class Evidence
         public array $witnesses = [],
         public array $problems = [],
         public array $unconfirmed = [],
+        public array $policies = [],
     ) {}
 }

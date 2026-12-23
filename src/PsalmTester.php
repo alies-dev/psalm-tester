@@ -571,7 +571,10 @@ final readonly class PsalmTester
         return $dir;
     }
 
-    private static function removeDirectoryRecursive(string $dir): void
+    /**
+     * @internal also used by the suite runner
+     */
+    public static function removeDirectoryRecursive(string $dir): void
     {
         // Best-effort cleanup: this runs from analyze()'s finally, so an iterator
         // failure here must not mask the original exception.
