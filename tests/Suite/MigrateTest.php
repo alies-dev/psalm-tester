@@ -112,10 +112,18 @@ final class MigrateTest extends SuiteTestCase
         \copy(self::EXAMPLE . '/support/functions.php', $dir . '/suite/support/functions.php');
         $config = (string) \file_get_contents(self::EXAMPLE . '/psalm.xml');
         \preg_match('#<plugins>.*?</plugins>#s', $config, $plugins);
-        \file_put_contents($dir . '/config/plugins.xml', \str_replace('<plugins>', '<plugins xmlns="https://getpsalm.org/schema/config">', $plugins[0]));
         \file_put_contents($dir . '/config/psalm.xml', \str_replace($plugins[0], '<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="plugins.xml"/>', $config));
         \file_put_contents($dir . '/phpt/Forbidden.phpt', "--FILE--\n<?php\n\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
 
+        // an include that is missing yet writes nothing, so the migration can run again once it is there
+        [$exitCode, , $err] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(255, $exitCode, $err);
+        self::assertStringContainsString('has XIncludes that do not expand', $err);
+        self::assertDirectoryDoesNotExist($dir . '/suite/fixtures');
+        self::assertFileDoesNotExist($dir . '/suite/psalm.xml');
+
+        \file_put_contents($dir . '/config/plugins.xml', \str_replace('<plugins>', '<plugins xmlns="https://getpsalm.org/schema/config">', $plugins[0]));
         [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/suite']);
 
         self::assertSame(0, $exitCode, $out);

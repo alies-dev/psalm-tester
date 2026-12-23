@@ -18,13 +18,13 @@ use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
  */
 final readonly class Verifier
 {
+    /** The reason of every file of a suite whose run proved nothing; the report prints it once. */
+    public const NOTHING_PROVED = 'The suite run proved nothing, see the suite problem.';
+
     /**
      * Issue kinds whose report depends on code outside the analysed files (unused code, a class
      * nothing extends): a scoped run neither passes nor fails them.
      */
-    /** The reason of every file of a suite whose run proved nothing; the report prints it once. */
-    public const NOTHING_PROVED = 'The suite run proved nothing, see the suite problem.';
-
     private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|ReturnValue)|PossiblyUnusedParam|ClassMustBeFinal)$/';
 
     /**

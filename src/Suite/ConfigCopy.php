@@ -58,16 +58,11 @@ final readonly class ConfigCopy
 
         // The copy keeps the xml:base attributes the files have; the expansion that tells which file
         // an element comes from adds its own, so it is a second document.
-        $dom = self::load($source, self::NO_BASE_FIX);
-
-        if (\is_string($dom)) {
-            return $dom;
-        }
-
-        $located = self::load($source, 0);
-
-        if (\is_string($located)) {
-            return $located;
+        try {
+            $dom = self::expand($source);
+            $located = self::expand($source, true);
+        } catch (\RuntimeException $e) {
+            return \sprintf('psalm.xml %s, so the polyfill plugin cannot be added to it.', $e->getMessage());
         }
 
         $root = $dom->documentElement ?? throw new \LogicException('a loaded document has a root');
@@ -197,12 +192,12 @@ final readonly class ConfigCopy
     }
 
     /**
-     * The file with its XIncludes expanded as Psalm expands them: warnings (an include with a
-     * fallback) pass, errors do not.
+     * The XML file with its XIncludes expanded as Psalm expands them: warnings (an include with a
+     * fallback) pass, errors do not. Included elements get no xml:base unless $baseFix.
      *
-     * @return \DOMDocument|string the document, or why there is none
+     * @throws \RuntimeException why there is no document, to follow the file's name: "does not load"
      */
-    private static function load(string $source, int $flags): \DOMDocument|string
+    public static function expand(string $source, bool $baseFix = false): \DOMDocument
     {
         $dom = new \DOMDocument();
         $dom->preserveWhiteSpace = true;
@@ -211,15 +206,15 @@ final readonly class ConfigCopy
 
         try {
             if (!$dom->load($source, \LIBXML_NONET) || $dom->documentElement === null) {
-                return 'psalm.xml does not load, so the polyfill plugin cannot be added to it.';
+                throw new \RuntimeException('does not load');
             }
 
             if ($dom->getElementsByTagNameNS(self::XINCLUDE, 'include')->length > 0) {
-                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | $flags);
+                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | ($baseFix ? 0 : self::NO_BASE_FIX));
 
                 foreach (\libxml_get_errors() as $error) {
                     if ($error->level >= \LIBXML_ERR_ERROR) {
-                        return \sprintf('The XIncludes of psalm.xml do not expand: %s, so the polyfill plugin cannot be added to it.', \trim($error->message));
+                        throw new \RuntimeException('has XIncludes that do not expand: ' . \trim($error->message));
                     }
                 }
             }

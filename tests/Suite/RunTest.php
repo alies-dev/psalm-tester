@@ -393,7 +393,7 @@ final class RunTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', $suite]);
 
         self::assertSame(255, $exitCode, $out);
-        self::assertStringContainsString('The XIncludes of psalm.xml do not expand', $out);
+        self::assertStringContainsString('psalm.xml has XIncludes that do not expand', $out);
     }
 
     public function testASymlinkedConfigReadsPathsFromWhereItLives(): void

@@ -68,6 +68,10 @@ final readonly class Migrate
         $migrated = 0;
         $failures = [];
 
+        $targets = [];
+
+        // every suite's config is built before anything is written: one that cannot be built leaves
+        // nothing behind, so the migration can run again once it is fixed
         foreach ($groups as $key => $group) {
             $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $used);
 
@@ -78,6 +82,19 @@ final readonly class Migrate
             }
 
             $used[$dir] = true;
+            $targets[$key] = [$dir, $this->suiteConfig($group['config'], $dir)];
+        }
+
+        foreach ($targets as $key => [$dir, $config]) {
+            $group = $groups[$key];
+            $createdConfig = !\file_exists($dir . '/psalm.xml');
+
+            if ($createdConfig && ((!\is_dir($dir) && !@\mkdir($dir, 0777, true) && !\is_dir($dir)) || @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config))) {
+                $failures[] = \sprintf('Failed to write %s/psalm.xml, so its %d fixtures were not written.', $dir, \count($group['fixtures']));
+
+                continue;
+            }
+
             $written = 0;
 
             foreach ($group['fixtures'] as $relative => $code) {
@@ -94,16 +111,15 @@ final readonly class Migrate
             }
 
             if ($written === 0) {
+                if ($createdConfig) {
+                    @\unlink($dir . '/psalm.xml');
+                }
+
                 continue;
             }
 
             $migrated += $written;
             $suites[] = $dir;
-            $config = $this->suiteConfig($group['config'], $dir);
-
-            if (!\file_exists($dir . '/psalm.xml') && @\file_put_contents($dir . '/psalm.xml', $config) !== \strlen($config)) {
-                $failures[] = \sprintf('Failed to write %s/psalm.xml: its %d fixtures have no config.', $dir, $written);
-            }
         }
 
         \ksort($skipped);
@@ -360,32 +376,15 @@ final readonly class Migrate
 
     private function suiteConfig(string $config, string $suiteDir): string
     {
-        $dom = new \DOMDocument();
-        $dom->preserveWhiteSpace = true;
-        $dom->load($config);
-
         // the suite's config lives elsewhere, where relative includes would not resolve; Psalm reads paths
         // in included elements from the config's directory, so they are rebased with the rest below
-        if ($dom->getElementsByTagNameNS('http://www.w3.org/2001/XInclude', 'include')->length > 0) {
-            $internalErrors = \libxml_use_internal_errors(true);
-            \libxml_clear_errors();
-
-            try {
-                // 1 << 18 is libxml's XML_PARSE_NOBASEFIX, which PHP does not name: no xml:base is added
-                $dom->xinclude(\LIBXML_NOWARNING | \LIBXML_NONET | 1 << 18);
-
-                foreach (\libxml_get_errors() as $error) {
-                    if ($error->level >= \LIBXML_ERR_ERROR) {
-                        throw new \RuntimeException(\sprintf('The XIncludes of %s do not expand: %s', $config, \trim($error->message)));
-                    }
-                }
-            } finally {
-                \libxml_clear_errors();
-                \libxml_use_internal_errors($internalErrors);
-            }
+        try {
+            $dom = ConfigCopy::expand($config);
+        } catch (\RuntimeException $e) {
+            throw new \RuntimeException(\sprintf('%s %s.', $config, $e->getMessage()), 0, $e);
         }
 
-        $root = $dom->documentElement ?? throw new \RuntimeException(\sprintf('%s has no root element.', $config));
+        $root = $dom->documentElement ?? throw new \LogicException('an expanded document has a root');
         // With resolveFromConfigFile off Psalm read the config's paths from the directory 0.4 ran
         // in; the suite's config resolves every path from its own directory.
         // Psalm reads a boolean attribute as true only for "true" and "1".
