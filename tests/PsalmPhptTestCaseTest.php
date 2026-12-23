@@ -6,6 +6,7 @@ namespace AliesDev\PsalmTester\Tests;
 
 use AliesDev\PsalmTester\Tests\Fixtures\PsalmPhptTestCase\FixturePhptCase;
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Runner\Version;
 
 final class PsalmPhptTestCaseTest extends TestCase
 {
@@ -77,15 +78,28 @@ final class PsalmPhptTestCaseTest extends TestCase
         self::assertStringNotContainsString('1 Psalm runs', $output);
     }
 
-    public function testPrintsTheStartLineExactlyOnceUnderProcessIsolationToo(): void
+    public function testUnderProcessIsolationOnlyTheTestRunnersProcessPrintsTheStartLine(): void
     {
-        // setUpBeforeClass() runs once in PHPUnit's coordinating process even with
-        // --process-isolation (the batching this class exists for depends on that), so the start
-        // line is safe there and the run must still pass.
         [$exitCode, $output] = $this->runFixture(['--process-isolation']);
+        $separate = [['<?php // alpha'], ['<?php // beta'], ['<?php // gamma']];
 
         self::assertSame(0, $exitCode, $output);
-        self::assertSame(1, \substr_count($output, 'psalm-tester: 4 phpt files (1 skipped), 1 Psalm run'), $output);
+
+        if (\version_compare(Version::id(), '13.5.0', '>=')) {
+            // PHPUnit 13.5 calls setUpBeforeClass() only in the child processes when every test of
+            // the class runs in one: nothing in the test runner's process batches or prints, and
+            // each child analyses its own file without a start line.
+            self::assertStringNotContainsString('psalm-tester:', $output);
+            self::assertEqualsCanonicalizing($separate, $this->analyzedContents());
+
+            return;
+        }
+
+        // Before 13.5, setUpBeforeClass() also runs once in the test runner's process, which
+        // batches the selection and prints the start line there; the children stay silent.
+        self::assertSame(1, \substr_count($output, 'psalm-tester:'), $output);
+        self::assertStringContainsString('psalm-tester: 4 phpt files (1 skipped), 1 Psalm run', $output);
+        self::assertEqualsCanonicalizing([['<?php // alpha', '<?php // beta', '<?php // gamma'], ...$separate], $this->analyzedContents());
     }
 
     public function testTheStartLineAppearsBeforeAnyPsalmProcessStarts(): void
