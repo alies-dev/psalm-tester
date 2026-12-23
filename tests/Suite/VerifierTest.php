@@ -40,6 +40,32 @@ final class VerifierTest extends SuiteTestCase
         self::assertSame('Unexpected error outside the suite\'s files: psalm.xml:1: ConfigIssue: Unknown attribute', $result->problems[0]['message']);
     }
 
+    public function testAScopedRunLeavesWholeSuiteKindsAndOtherFilesUnchecked(): void
+    {
+        $suite = $this->suite("<?php\nfinal class A {} // error: UnusedClass\nfoo(); // error: UndefinedFunction\n");
+        \file_put_contents($suite->directory . '/fixtures/B.php', "<?php\n");
+        $suite = Suite::load($suite->directory);
+        $file = $suite->directory . '/fixtures/A.php';
+        $scoped = $suite->scoped([$file]);
+
+        $result = (new Verifier($suite->directory))->verify($scoped, $this->evidence($scoped, [
+            new ReportedIssue($file, 2, 1, 'UnusedClass', 'Class A is never used', true),
+            new ReportedIssue($file, 2, 1, 'ClassMustBeFinal', 'Class A is never extended', true),
+            new ReportedIssue($file, 3, 1, 'UndefinedFunction', 'Function foo does not exist', true),
+            new ReportedIssue($suite->directory . '/vendor/x.php', 1, 1, 'MixedAssignment', 'Unable to determine the type', true),
+        ]), $scoped->snapshot(), []);
+
+        self::assertSame([$file], \array_keys($result->files));
+        self::assertSame(['fixtures/A.php:2: expected UnusedClass, a kind of issue that needs the whole suite: run it with --whole-suite.'], $result->files[$file]->unchecked);
+        self::assertSame([], $result->files[$file]->failures);
+        self::assertSame([], $result->problems);
+        self::assertSame([
+            '2 issues of kinds that need the whole suite (ClassMustBeFinal 1, UnusedClass 1)',
+            '1 issue outside the selected fixtures and support/ (first: vendor/x.php:1: MixedAssignment: Unable to determine the type)',
+        ], $result->notChecked);
+        self::assertSame(Verdict::Unchecked, $result->verdict());
+    }
+
     public function testConflictingWitnessesFail(): void
     {
         $suite = $this->suite("<?php\n\\Psalm\\Testing\\assertType('int', \$x);\n");

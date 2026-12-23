@@ -18,6 +18,12 @@ use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
 final readonly class Verifier
 {
     /**
+     * Issue kinds whose report depends on code outside the analysed files (unused code, a class
+     * nothing extends): a scoped run neither passes nor fails them.
+     */
+    private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|Param|ReturnValue)|ClassMustBeFinal)$/';
+
+    /**
      * @param string $root paths in messages are relative to it
      * @param string $separator the native directory separator, written as `/` in messages
      */
@@ -70,14 +76,23 @@ final readonly class Verifier
 
         $issuesByFile = [];
         $reportedTypes = [];
+        $scoped = $suite->scope !== null;
+        /** @var array<string, int> $wholeSuite issues of kinds a scoped run cannot check, by type */
+        $wholeSuite = [];
+        /** @var list<ReportedIssue> $elsewhere issues a scoped run found outside its files */
+        $elsewhere = [];
 
         foreach ($evidence->issues ?? [] as $issue) {
             $reportedTypes[$issue->type] = true;
 
             if ($issue->type === VerifyPlugin::CARRIER) {
                 $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'A polyfill witness reached the report, so the issue set is not the one the configuration gives.'];
+            } elseif ($scoped && \preg_match(self::WHOLE_SUITE, $issue->type) === 1) {
+                $wholeSuite[$issue->type] = ($wholeSuite[$issue->type] ?? 0) + 1;
             } elseif ($suite->contains($issue->file)) {
                 $issuesByFile[$issue->file][] = $issue;
+            } elseif ($scoped) {
+                $elsewhere[] = $issue;
             } elseif ($issue->isError) {
                 $problems[] = ['verdict' => Verdict::Fail, 'message' => 'Unexpected error outside the suite\'s files: ' . $this->describe($issue), 'issue' => $issue];
             } else {
@@ -92,7 +107,7 @@ final readonly class Verifier
             $support = \in_array($file, $suite->support, true);
             $index = SourceIndex::fromContents($sources[$file] ?? '');
             $positiveControl = $positiveControl || (!$support && $index->hasExpectations());
-            $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes, $suite->reportsInfo);
+            $files[$file] = $this->verifyFile($file, $support, $index, $evidence, $issuesByFile[$file] ?? [], $reportedTypes, $suite->reportsInfo, $scoped);
         }
 
         // A recorded witness lost at a call no fixture site accounts for (a project file outside the suite's
@@ -113,7 +128,22 @@ final readonly class Verifier
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'No positive control: no fixture has an `// error:` marker or an assertType() call, so a rule that stopped running would still pass.'];
         }
 
-        return new SuiteResult($suite, $evidence, $files, $problems, $notes);
+        $notChecked = [];
+
+        if ($wholeSuite !== []) {
+            \ksort($wholeSuite);
+            $notChecked[] = \sprintf('%d %s of kinds that need the whole suite (%s)', \array_sum($wholeSuite), \array_sum($wholeSuite) === 1 ? 'issue' : 'issues', \implode(', ', \array_map(
+                static fn(string $type, int $count): string => $type . ' ' . $count,
+                \array_keys($wholeSuite),
+                $wholeSuite,
+            )));
+        }
+
+        if ($elsewhere !== []) {
+            $notChecked[] = \sprintf('%d %s outside the selected fixtures and support/ (first: %s)', \count($elsewhere), \count($elsewhere) === 1 ? 'issue' : 'issues', (string) \preg_replace('/\s*\R\s*/', ' ', $this->describe($elsewhere[0])));
+        }
+
+        return new SuiteResult($suite, $evidence, $files, $problems, $notes, $notChecked);
     }
 
     public function relative(string $path): string
@@ -128,7 +158,7 @@ final readonly class Verifier
      * @param list<ReportedIssue> $issues
      * @param array<string, true> $reportedTypes
      */
-    private function verifyFile(string $file, bool $support, SourceIndex $index, Evidence $evidence, array $issues, array $reportedTypes, bool $reportsInfo): FileResult
+    private function verifyFile(string $file, bool $support, SourceIndex $index, Evidence $evidence, array $issues, array $reportedTypes, bool $reportsInfo, bool $scoped): FileResult
     {
         $at = fn(int $line): string => $this->relative($file) . ':' . $line;
         $unchecked = [];
@@ -184,6 +214,8 @@ final readonly class Verifier
         foreach ($index->markers as $marker) {
             if ($marker['type'] === SourceIndex::PLACEHOLDER) {
                 $failures[] = \sprintf('%s: `// error: ?` is a placeholder: run psalm-tester bless.', $at($marker['line']));
+            } elseif ($scoped && \preg_match(self::WHOLE_SUITE, $marker['type']) === 1) {
+                $unchecked[] = \sprintf('%s: expected %s, a kind of issue that needs the whole suite: run it with --whole-suite.', $at($marker['line']), $marker['type']);
             } else {
                 $markers[] = $marker;
             }

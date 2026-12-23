@@ -5,12 +5,17 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Suite;
 
 /**
- * Analyses a whole suite once and returns what the verifier needs. The polyfill plugin is the only
+ * Analyses each suite once and returns what the verifier needs. The polyfill plugin is the only
  * producer today; a native `psalm --verify` can replace it behind this seam.
  *
  * @internal
  */
 interface Producer
 {
-    public function produce(Suite $suite): Evidence;
+    /**
+     * @param list<Suite> $suites
+     * @param positive-int $jobs suites analysed at a time
+     * @return list<Evidence> in the order of $suites
+     */
+    public function produceAll(array $suites, int $jobs): array;
 }

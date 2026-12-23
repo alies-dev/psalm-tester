@@ -476,7 +476,7 @@ final readonly class Migrate
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
 
-        return (new Verifier($this->cwd))->verify($suite, (new PolyfillProducer($psalm, $this->cwd))->produce($suite), $sources, []);
+        return (new Verifier($this->cwd))->verify($suite, (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1)[0], $sources, []);
     }
 
     /**
