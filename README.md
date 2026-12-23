@@ -374,9 +374,12 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   `@psalm-check-type` docblock first run the way 0.4 ran them; one that does not pass there, or whose run reports another
   number of issues than it expects (a `%a` or `%A` absorbed some), is left out. An issue `on line %d` gets the line of
   the one issue of that run with its type and a matching message; none or several, and the fixture is left out. Each
-  `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `\Psalm\Testing\assertType('T', $x);`
-  where Psalm checks the tag (after the statement the docblock belongs to, a function declaration included; at the
-  docblock before a `return` or `throw` and at the end of a block), without moving a line. Migrate then runs the new
+  `@psalm-check-type-exact $x = T` and `@psalm-check-type $x = T` becomes `assertType('T', $x);` where Psalm checks
+  the tag (after the statement the docblock belongs to, a function declaration included; at the docblock before a
+  `return` or `throw` and at the end of a block), on a line of its own at the statement's indentation (on the
+  statement's line only when code follows there); the docblock's lines go. The calls import the function with
+  `use function Psalm\Testing\assertType;` after the file's `use` statements (or its `namespace`, `declare` or opening
+  tag), and name it in full only where a local `assertType` would clash; markers follow their lines. Migrate then runs the new
   suite as written and again with the converted fixtures, until no more fixtures go: a converted fixture stays only
   if every call it got passes, as its tag did, and it gets no issue and misses no expected one the unconverted
   fixture did not; a fixture that gets worse once others went (it used their declarations) goes too. A run that

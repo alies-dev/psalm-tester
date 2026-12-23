@@ -33,9 +33,10 @@ final class MigrateTest extends SuiteTestCase
         );
         $forbidden = (string) \file_get_contents($suite . '/fixtures/Forbidden.php');
         self::assertStringContainsString("// error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n\$_ = example_forbidden(); \$_ = example_forbidden(); // two calls\n\$answer = example_answer();\n", $forbidden);
-        self::assertStringContainsString(" \\Psalm\\Testing\\assertType('42', \$answer);\n", $forbidden);
+        self::assertStringContainsString("\$answer = example_answer();\nassertType('42', \$answer);\n", $forbidden);
+        self::assertStringStartsWith("<?php\nuse function Psalm\\Testing\\assertType;\n\n", $forbidden);
         self::assertStringNotContainsString('@psalm-check-type', $forbidden);
-        self::assertStringContainsString("    \\Psalm\\Testing\\assertType('42', \$x);\n    return \$x;", (string) \file_get_contents($suite . '/fixtures/BeforeReturn.php'));
+        self::assertStringContainsString("    assertType('42', \$x);\n    return \$x;", (string) \file_get_contents($suite . '/fixtures/BeforeReturn.php'));
         self::assertFileExists($suite . '-other/fixtures/OtherConfig.php');
         self::assertStringContainsString('findUnusedCode="false"', (string) \file_get_contents($suite . '-other/psalm.xml'));
 
@@ -47,7 +48,7 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', $suite]);
 
         self::assertSame(2, $exitCode, $out);
-        self::assertStringContainsString('Forbidden.php:8: assertType(): expected 43, actual 42.', $out);
+        self::assertStringContainsString('Forbidden.php:9: assertType(): expected 43, actual 42.', $out);
     }
 
     public function testEveryDistinctArgsStringGetsItsOwnSuite(): void
@@ -236,7 +237,7 @@ final class MigrateTest extends SuiteTestCase
         self::assertStringContainsString("Not migrated, @psalm-check-type before a return or throw whose expression can change it (an assignment, increment or call) (1):\n  ReturnCall.phpt", $out);
         self::assertStringContainsString("Not migrated, @psalm-check-type on an expression, a parameter or another node that is not a statement (1):\n  OnExpression.phpt", $out);
         self::assertStringContainsString("Not migrated, @psalm-check-type of \$a['a\\b'], which is not a variable or a fetch assertType() can take (1):\n  BackslashKey.phpt", $out);
-        self::assertStringContainsString("function g(): void { echo 'g'; } \\Psalm\\Testing\\assertType('42', \$x);", (string) \file_get_contents($dir . '/suite/fixtures/OnFunction.php'));
+        self::assertStringContainsString("function g(): void { echo 'g'; }\nassertType('42', \$x);", (string) \file_get_contents($dir . '/suite/fixtures/OnFunction.php'));
         self::assertSame(['OnFunction.php'], \array_values(\array_diff((array) \scandir($dir . '/suite/fixtures'), ['.', '..'])));
     }
 
@@ -253,7 +254,7 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString("Migrated 1 fixtures into 1 suites: {$dir}/suite\nConverted @psalm-check-type into assertType() in 1 of them.", $out);
         self::assertStringContainsString("Not migrated, converted @psalm-check-type: the assertType() call was never analysed in the suite (1):\n  Exit.phpt\n", $out);
-        self::assertStringContainsString("\\Psalm\\Testing\\assertType('42', \$x);", (string) \file_get_contents($dir . '/suite/fixtures/Good.php'));
+        self::assertStringContainsString("\$x = example_answer();\nassertType('42', \$x);", (string) \file_get_contents($dir . '/suite/fixtures/Good.php'));
     }
 
     public function testAnUncheckedDeclarationProviderTakesItsDependentAlong(): void

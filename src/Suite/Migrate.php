@@ -361,8 +361,15 @@ final readonly class Migrate
                 }
             }
 
-            [$converted, $checks] = CheckTypeConversion::convert($code);
-            $converted = $checks === [] ? null : self::placeMarkers($converted . "\n", $markers);
+            [$converted, $checks, $lines] = CheckTypeConversion::convert($code);
+            // the conversion moves lines: each marker goes where its line went
+            $moved = [];
+
+            foreach ($markers as $line => $directives) {
+                $moved[$lines[$line] ?? throw new \DomainException('an expected issue on a line of a @psalm-check-type docblock')] = $directives;
+            }
+
+            $converted = $checks === [] ? null : self::placeMarkers($converted . "\n", $moved);
         }
 
         return ['code' => self::placeMarkers($code . "\n", $markers), 'converted' => $converted, 'checks' => $checks];

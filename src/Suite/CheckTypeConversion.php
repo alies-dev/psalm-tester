@@ -14,11 +14,14 @@ use PhpParser\ParserFactory;
 
 /**
  * Rewrites `@psalm-check-type` and `@psalm-check-type-exact $var = T` docblocks into
- * `\Psalm\Testing\assertType('T', $var);` where Psalm checks the tag: after the statement the
- * docblock belongs to, once that statement is analysed. The docblock is blanked and the calls go on
- * the line the statement ends on, so no line moves. Every check-type docblock of the code is either
- * converted or named in the exception; whether a conversion keeps the verdict is for the caller to
- * prove with a run.
+ * `assertType('T', $var);` where Psalm checks the tag: after the statement the docblock belongs to,
+ * once that statement is analysed. Each call goes on a line of its own right after that statement,
+ * at its indentation, and the lines the docblock held go; where code follows on the statement's line,
+ * the call stays on it. The calls use `use function Psalm\Testing\assertType;`, added after the
+ * file's `use` statements (or its namespace, declare or opening tag), unless a local assertType would
+ * clash: then they name the function in full. Lines move, so the conversion gives where each line of
+ * the code went. Every check-type docblock of the code is either converted or named in the exception;
+ * whether a conversion keeps the verdict is for the caller to prove with a run.
  *
  * @internal
  * @psalm-type Check = array{line: int, var: string, type: string, exact: bool}
@@ -26,6 +29,7 @@ use PhpParser\ParserFactory;
 final class CheckTypeConversion
 {
     public const TAG = '@psalm-check-type';
+    private const FUNCTION = 'Psalm\\Testing\\assertType';
 
     /**
      * Whether the code has a check-type docblock: a mention in a string or another comment is none.
@@ -46,7 +50,8 @@ final class CheckTypeConversion
     }
 
     /**
-     * @return array{string, list<Check>} the converted code and its checks, in the order of the calls
+     * @return array{string, list<Check>, array<int, int>} the converted code, its checks in the order of
+     *     the calls, and the line each line of the code is on now (a line the conversion removed has none)
      * @throws \DomainException naming what cannot be converted
      */
     public static function convert(string $code): array
@@ -62,7 +67,7 @@ final class CheckTypeConversion
         }
 
         $visitor = new class ($code) extends NodeVisitorAbstract {
-            /** @var array<int, list<array{line: int, var: string, type: string, exact: bool}>> insertion offset => checks */
+            /** @var array<int, array{indent: string, docblock: ?int, checks: list<array{line: int, var: string, type: string, exact: bool}>}> insertion offset => where the calls go and what they check */
             public array $insertions = [];
             /** @var array<int, string> docblock offset => docblock, every check-type docblock a statement owns */
             public array $claimed = [];
@@ -135,9 +140,24 @@ final class CheckTypeConversion
                 // throw without effects does not change the subject: check right at the docblock.
                 $atDocblock = $node instanceof Node\Stmt\Nop || $node instanceof Node\Stmt\InlineHTML || $transfer !== null || $node instanceof Node\Stmt\Return_;
                 $offset = $atDocblock ? $comment->getEndFilePos() + 1 : $node->getEndFilePos() + 1;
-                $this->insertions[$offset] = [...$this->insertions[$offset] ?? [], ...$checks];
+                $this->insertions[$offset] = [
+                    'indent' => $this->indent($atDocblock ? $comment->getStartFilePos() : $node->getStartFilePos()),
+                    'docblock' => $atDocblock ? $comment->getStartFilePos() : null,
+                    'checks' => [...$this->insertions[$offset]['checks'] ?? [], ...$checks],
+                ];
 
                 return null;
+            }
+
+            /**
+             * The whitespace the line of $offset starts with.
+             */
+            private function indent(int $offset): string
+            {
+                $start = \strrpos(\substr($this->code, 0, $offset), "\n");
+                $line = \substr($this->code, $start === false ? 0 : $start + 1);
+
+                return \substr($line, 0, \strspn($line, " \t"));
             }
 
             /**
@@ -181,34 +201,180 @@ final class CheckTypeConversion
             }
         }
 
-        $edits = [];
-        $checks = [];
+        [$function, $importAfter, $import] = self::import($statements, $code);
+        // where code is: docblocks the conversion removes count as whitespace
+        $masked = $code;
 
         foreach ($visitor->claimed as $offset => $doc) {
-            $edits[$offset] = [\strlen($doc), (string) \preg_replace('/[^\n]/', ' ', $doc)];
+            $masked = \substr_replace($masked, (string) \preg_replace('/[^\n]/', ' ', $doc), $offset, \strlen($doc));
         }
 
+        $lineOf = static fn(int $offset): int => \substr_count($code, "\n", 0, $offset) + 1;
+        $edits = [];
+        // line => the lines that go after it
+        $after = $importAfter === null ? [] : [$importAfter => $import];
+        $checks = [];
         \ksort($visitor->insertions);
 
-        foreach ($visitor->insertions as $offset => $found) {
-            $calls = '';
+        foreach ($visitor->insertions as $offset => $insertion) {
+            $calls = [];
 
-            foreach ($found as $check) {
-                $calls .= \sprintf(" \\Psalm\\Testing\\assertType('%s', %s);", \addcslashes($check['type'], "'\\"), $check['var']);
+            foreach ($insertion['checks'] as $check) {
+                $calls[] = \sprintf("%s('%s', %s);", $function, \addcslashes($check['type'], "'\\"), $check['var']);
                 $checks[] = $check;
             }
 
-            // a docblock blanked right where the calls go: keep both, the calls first
-            $edits[$offset] = [$edits[$offset][0] ?? 0, $calls . ($edits[$offset][1] ?? '')];
+            $end = \strpos($masked, "\n", $offset);
+            $rest = \trim(\substr($masked, $offset, $end === false ? null : $end - $offset));
+
+            if ($rest === '' || \str_starts_with($rest, '//') || (\str_starts_with($rest, '#') && !\str_starts_with($rest, '#['))) {
+                $line = $lineOf($offset - 1);
+                $after[$line] = [...$after[$line] ?? [], ...\array_map(static fn(string $call): string => $insertion['indent'] . $call, $calls)];
+            } elseif ($insertion['docblock'] !== null) {
+                // code follows the docblock on its line: the calls take its place
+                $edits[$insertion['docblock']] = [0, \implode(' ', $calls) . ' '];
+            } else {
+                $edits[$offset] = [0, ' ' . \implode(' ', $calls)];
+            }
+        }
+
+        foreach ($visitor->claimed as $offset => $doc) {
+            $length = \strlen($doc);
+            $end = \strpos($code, "\n", $offset + $length);
+            $suffix = \substr($code, $offset + $length, $end === false ? null : $end - $offset - $length);
+            $start = $offset;
+
+            if (\trim($suffix) === '') {
+                // nothing follows on its line: the whitespace before it goes too
+                $start -= \strlen(\substr($code, 0, $offset)) - \strlen(\rtrim(\substr($code, 0, $offset), " \t"));
+            } else {
+                $length += \strspn($code, " \t", $offset + $length);
+            }
+
+            // the line breaks stay until the lines go below; calls inserted right there stay too, apart
+            // from the code that follows
+            $kept = $edits[$offset][1] ?? '';
+            $kept .= $kept !== '' && \trim($suffix) !== '' && !\str_ends_with($kept, ' ') ? ' ' : '';
+            $edits[$start] = [$offset + $length - $start, $kept . \str_repeat("\n", \substr_count($doc, "\n"))];
+
+            if ($start !== $offset) {
+                unset($edits[$offset]);
+            }
         }
 
         \krsort($edits);
+        $edited = $code;
 
         foreach ($edits as $offset => [$length, $replacement]) {
-            $code = \substr_replace($code, $replacement, $offset, $length);
+            $edited = \substr_replace($edited, $replacement, $offset, $length);
         }
 
-        return [$code, $checks];
+        $lines = \explode("\n", $edited);
+        $removed = [];
+
+        // a line a docblock held, with nothing else on it now, goes
+        foreach ($visitor->claimed as $offset => $doc) {
+            for ($line = $lineOf($offset), $last = $lineOf($offset + \strlen($doc) - 1); $line <= $last; ++$line) {
+                if (\trim($lines[$line - 1]) === '') {
+                    $removed[$line] = true;
+                }
+            }
+        }
+
+        $out = [];
+        $map = [];
+
+        foreach ($lines as $i => $text) {
+            if (!isset($removed[$i + 1])) {
+                $out[] = $text;
+                $map[$i + 1] = \count($out);
+            }
+
+            \array_push($out, ...$after[$i + 1] ?? []);
+        }
+
+        return [\implode("\n", $out), $checks, $map];
+    }
+
+    /**
+     * How the calls name assertType, and the import they need: the line it goes after and its lines.
+     *
+     * @param array<Node\Stmt> $statements
+     * @return array{string, ?int, list<string>}
+     */
+    private static function import(array $statements, string $code): array
+    {
+        $full = ['\\' . self::FUNCTION, null, []];
+        $finder = new NodeFinder();
+
+        foreach ($finder->findInstanceOf($statements, Node\Stmt\Function_::class) as $function) {
+            if ($function->name->toLowerString() === 'asserttype') {
+                return $full;
+            }
+        }
+
+        $namespaces = \array_values(\array_filter($statements, static fn(Node\Stmt $statement): bool => $statement instanceof Node\Stmt\Namespace_));
+
+        if (\count($namespaces) > 1) {
+            return $full;
+        }
+
+        $lastUse = null;
+
+        foreach ($namespaces === [] ? $statements : $namespaces[0]->stmts as $statement) {
+            if (!$statement instanceof Node\Stmt\Use_ && !$statement instanceof Node\Stmt\GroupUse) {
+                continue;
+            }
+
+            $lastUse = $statement;
+
+            foreach ($statement->uses as $use) {
+                if (($statement->type !== Node\Stmt\Use_::TYPE_UNKNOWN ? $statement->type : $use->type) !== Node\Stmt\Use_::TYPE_FUNCTION
+                    || $use->getAlias()->toLowerString() !== 'asserttype') {
+                    continue;
+                }
+
+                $name = $statement instanceof Node\Stmt\GroupUse ? Node\Name::concat($statement->prefix, $use->name) : $use->name;
+
+                // imported already, or another function by that name
+                return \strtolower((string) $name?->toString()) === \strtolower(self::FUNCTION) ? ['assertType', null, []] : $full;
+            }
+        }
+
+        $use = 'use function ' . self::FUNCTION . ';';
+
+        if ($lastUse !== null) {
+            return ['assertType', $lastUse->getEndLine(), [$use]];
+        }
+
+        $tokens = \PhpToken::tokenize($code);
+        $first = $statements[0] ?? null;
+        $line = null;
+
+        if ($namespaces !== []) {
+            // the line of `namespace Name;` or `namespace Name {`
+            foreach ($tokens as $token) {
+                if ($token->pos >= $namespaces[0]->getStartFilePos() && ($token->text === ';' || $token->text === '{')) {
+                    $line = $token->line;
+
+                    break;
+                }
+            }
+        } elseif ($first instanceof Node\Stmt\Declare_ && $first->stmts === null) {
+            $line = $first->getEndLine();
+        } elseif (($tokens[0] ?? null)?->id === \T_OPEN_TAG && \str_ends_with($tokens[0]->text, "\n")) {
+            $lines = \explode("\n", $code);
+
+            return ['assertType', 1, \trim($lines[1] ?? '') === '' ? [$use] : [$use, '']];
+        }
+
+        if ($line === null) {
+            return $full;
+        }
+
+        $lines = \explode("\n", $code);
+
+        return ['assertType', $line, \trim($lines[$line] ?? '') === '' ? ['', $use] : ['', $use, '']];
     }
 
     /**
