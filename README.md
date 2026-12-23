@@ -378,8 +378,10 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   the tag (after the statement the docblock belongs to, a function declaration included; at the docblock before a
   `return` or `throw` and at the end of a block), on a line of its own at the statement's indentation (on the
   statement's line only when code follows there); the docblock's lines go. The calls import the function with
-  `use function Psalm\Testing\assertType;` after the file's `use` statements (or its `namespace`, `declare` or opening
-  tag), and name it in full only where a local `assertType` would clash; markers follow their lines. Migrate then runs the new
+  `use function Psalm\Testing\assertType;` on a line of its own after the file's header (its `use` statements, or its
+  `namespace`, `declare` or opening tag) when nothing else is on the header's last line and no call comes before it;
+  otherwise (code on that line, a braced or second namespace, a `use` after code, a local `assertType` or an
+  unqualified call to one) they name it in full. Markers follow their lines. Migrate then runs the new
   suite as written and again with the converted fixtures, until no more fixtures go: a converted fixture stays only
   if every call it got passes, as its tag did, and it gets no issue and misses no expected one the unconverted
   fixture did not; a fixture that gets worse once others went (it used their declarations) goes too. A run that
