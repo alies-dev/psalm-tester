@@ -33,13 +33,13 @@
     "require": {
         "php": "^8.2",
         "ext-dom": "*",
+        "ext-simplexml": "*",
         "ext-tokenizer": "*",
         "composer-runtime-api": "^2",
         "phpunit/phpunit": "^11 || ^12 || ^13",
         "vimeo/psalm": "^6.10 || ^7.0.0-beta16"
     },
     "require-dev": {
-        "ext-simplexml": "*",
         "ergebnis/composer-normalize": "^2.50",
         "friendsofphp/php-cs-fixer": "^3.94",
         "phpyh/coding-standard": "^2.6",
