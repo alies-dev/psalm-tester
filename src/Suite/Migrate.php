@@ -28,8 +28,8 @@ use PHPUnit\Framework\Constraint\StringMatchesFormatDescription;
  * @internal
  * @psalm-import-type Check from CheckTypeConversion
  * @psalm-type Expected = array{type: string, line: ?int, message: string, text: ?string}
- * @psalm-type Parsed = array{phpt: string, key: string, config: string, code: string, firstLine: int, expected: list<Expected>, run: bool}
- * @psalm-type Fixture = array{code: string, converted: ?string, checks: list<Check>}
+ * @psalm-type Parsed = array{phpt: string, key: string, config: string, taint: bool, code: string, firstLine: int, expected: list<Expected>, run: bool, directives: list<string>, unmet: ?string, absorbs: bool}
+ * @psalm-type Fixture = array{code: string, converted: ?string, checks: list<Check>, unmet?: ?string, directives?: bool}
  */
 final readonly class Migrate
 {
@@ -61,6 +61,7 @@ final readonly class Migrate
         }
 
         $suiteDir = \rtrim($this->absolute($suiteDir), '/');
+        $runtime = null;
         $groups = [];
         $skipped = [];
         $parsed = [];
@@ -69,7 +70,7 @@ final readonly class Migrate
             $relative = \substr($phpt, \strlen($phptDir) + 1);
 
             try {
-                $parsed[$relative] = $this->parse($phpt, $defaultConfig);
+                $parsed[$relative] = $this->parse($phpt, $defaultConfig, $runtime ??= self::runtime($psalm, $this->cwd));
             } catch (\DomainException $e) {
                 $skipped[$e->getMessage()][] = $relative;
             }
@@ -86,7 +87,9 @@ final readonly class Migrate
                 continue;
             }
 
-            $groups[$fixture['key']] ??= ['config' => $fixture['config'], 'fixtures' => []];
+            $groups[$fixture['key']] ??= ['config' => $fixture['config'], 'taint' => $fixture['taint'], 'fixtures' => []];
+            $finished['unmet'] = $fixture['unmet'];
+            $finished['directives'] = $fixture['directives'] !== [];
             $groups[$fixture['key']]['fixtures'][$relative] = $finished;
         }
 
@@ -94,6 +97,10 @@ final readonly class Migrate
         $suites = [];
         $migrated = 0;
         $convertedCount = 0;
+        $requiring = 0;
+        $skippedHere = 0;
+        $generated = false;
+        $ownHandler = [];
         $failures = [];
 
         $targets = [];
@@ -101,7 +108,7 @@ final readonly class Migrate
         // every suite's config is built before anything is written: one that cannot be built leaves
         // nothing behind, so the migration can run again once it is fixed
         foreach ($groups as $key => $group) {
-            $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $used);
+            $dir = $this->suiteDirectory($suiteDir, $key, $group['config'], $group['taint'], $used);
 
             if ($dir === null) {
                 $skipped[\sprintf('%s/psalm.xml exists and is unreadable or not the config these fixtures ran with', $suiteDir)] = \array_keys($group['fixtures']);
@@ -110,7 +117,7 @@ final readonly class Migrate
             }
 
             $used[$dir] = true;
-            $targets[$key] = [$dir, $this->suiteConfig($group['config'], $dir)];
+            $targets[$key] = [$dir, $this->suiteConfig($group['config'], $dir, $group['taint'])];
         }
 
         foreach ($targets as $key => [$dir, $config]) {
@@ -175,12 +182,35 @@ final readonly class Migrate
                 continue;
             }
 
+            foreach (\array_diff_key($written, $notCounted) as $relative => $_) {
+                $requiring += $group['fixtures'][$relative]['directives'] ? 1 : 0;
+                $skippedHere += $group['fixtures'][$relative]['unmet'] !== null ? 1 : 0;
+            }
+
             $suites[] = $dir;
+            $generated = $generated || $newConfig;
+
+            if ($newConfig && self::classMustBeFinalHandler(self::configRoot($group['config'])) !== null) {
+                $ownHandler[] = $dir;
+            }
         }
 
         \ksort($skipped);
+        \sort($suites);
         $report = \sprintf("Migrated %d fixtures into %d suites: %s\n", $migrated, \count($suites), \implode(', ', $suites));
         $report .= \sprintf("Converted @psalm-check-type into assertType() in %d of them.\n", $convertedCount);
+
+        if ($requiring > 0) {
+            $report .= \sprintf("Turned --SKIPIF-- into `requires` directives in %d of them; %d are skipped here.\n", $requiring, $skippedHere);
+        }
+
+        if ($generated) {
+            $report .= "The psalm.xml files written suppress ClassMustBeFinal and set hideExternalErrors=\"true\", as 0.4's file arguments did; remove them to test either.\n";
+        }
+
+        if ($ownHandler !== []) {
+            $report .= \sprintf("These keep the ClassMustBeFinal handler their config sets: %s\n", \implode(', ', $ownHandler));
+        }
 
         foreach ($skipped as $reason => $files) {
             $report .= \sprintf("Not migrated, %s (%d):\n  %s\n", $reason, \count($files), \implode("\n  ", $files));
@@ -198,15 +228,16 @@ final readonly class Migrate
      *
      * @param array<string, true> $used
      */
-    private function suiteDirectory(string $suiteDir, string $key, string $config, array $used): ?string
+    private function suiteDirectory(string $suiteDir, string $key, string $config, bool $taint, array $used): ?string
     {
-        $base = $key === '' ? $suiteDir : $suiteDir . '-' . \strtolower(\trim((string) \preg_replace('/[^A-Za-z0-9]+/', '-', \basename($config, '.xml')), '-'));
+        $named = $key === '' || $key === '--taint-analysis' ? $suiteDir : $suiteDir . '-' . \strtolower(\trim((string) \preg_replace('/[^A-Za-z0-9]+/', '-', \basename($config, '.xml')), '-'));
+        $base = $taint ? $named . '-taint' : $named;
 
         for ($n = 1; ; ++$n) {
             $dir = $n === 1 ? $base : $base . '-' . $n;
             $existing = \file_exists($dir . '/psalm.xml') ? @\file_get_contents($dir . '/psalm.xml') : null;
 
-            if (!isset($used[$dir]) && ($existing === null || $existing === $this->suiteConfig($config, $dir))) {
+            if (!isset($used[$dir]) && ($existing === null || $existing === $this->suiteConfig($config, $dir, $taint))) {
                 return $dir;
             }
 
@@ -220,7 +251,7 @@ final readonly class Migrate
      * @return Parsed
      * @throws \DomainException naming what cannot be represented
      */
-    private function parse(string $phpt, string $defaultConfig): array
+    private function parse(string $phpt, string $defaultConfig, Requirements|string $runtime): array
     {
         $raw = @\file_get_contents($phpt);
 
@@ -234,7 +265,7 @@ final readonly class Migrate
             throw new \DomainException('the .phpt does not parse: ' . (string) \preg_replace('/ in \S+\.phpt/', '', $e->getMessage()));
         }
 
-        foreach (['SKIPIF', 'XFAIL', 'CONFLICTS'] as $section) {
+        foreach (['XFAIL', 'CONFLICTS'] as $section) {
             if (isset($sections[$section])) {
                 throw new \DomainException(\sprintf('--%s-- has no suite equivalent', $section));
             }
@@ -249,6 +280,24 @@ final readonly class Migrate
 
         if ($expectation === null) {
             throw new \DomainException('no --EXPECT-- or --EXPECTF-- section');
+        }
+
+        // --SKIPIF-- becomes `requires` directives, when it reads as them
+        if (isset($sections['SKIPIF']) && \is_string($runtime)) {
+            throw new \DomainException('--SKIPIF-- cannot be read: ' . $runtime);
+        }
+
+        $directives = isset($sections['SKIPIF']) && !\is_string($runtime) ? SkipIfScript::directives($sections['SKIPIF'][0], $runtime->runtime, $this->cwd) : [];
+        $index = SourceIndex::fromContents("<?php\n" . \implode('', \array_map(static fn(string $directive): string => '// psalm-tester: ' . $directive . "\n", $directives)));
+
+        if ($index->malformed !== []) {
+            throw new \DomainException('--SKIPIF-- gives a requirement a directive cannot hold: ' . $index->malformed[0]['problem']);
+        }
+
+        try {
+            $unmet = \is_string($runtime) ? null : $runtime->unmet($index->requirements);
+        } catch (\RuntimeException $e) {
+            throw new \DomainException('--SKIPIF-- requirements cannot be answered: ' . $e->getMessage());
         }
 
         $expected = [];
@@ -274,9 +323,35 @@ final readonly class Migrate
             }
         }
 
-        [$key, $config] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
+        [$key, $config, $taint] = $this->config($sections['ARGS'][0] ?? '', $defaultConfig);
 
-        return ['phpt' => $phpt, 'key' => $key, 'config' => $config, 'code' => $code, 'firstLine' => $firstLine, 'expected' => $expected, 'run' => $run];
+        return [
+            'phpt' => $phpt,
+            'key' => $key,
+            'config' => $config,
+            'taint' => $taint,
+            'code' => $code,
+            'firstLine' => $firstLine,
+            'expected' => $expected,
+            // a fixture skipped here cannot run in 0.4 mode either
+            'run' => $run && $unmet === null,
+            'directives' => $directives,
+            'unmet' => $unmet,
+            // %a, %A or a raw %r...%r may span issues; `%%` is a literal percent
+            'absorbs' => isset($sections['EXPECTF']) && (self::mayBeRaw($expectation) || \preg_match('/%[aA]/', \str_replace('%%', '', $expectation)) === 1),
+        ];
+    }
+
+    /**
+     * What answers requirements for the project of the analysing Psalm, or why nothing does.
+     */
+    private static function runtime(string $psalm, string $cwd): Requirements|string
+    {
+        try {
+            return new Requirements(ProjectRuntime::ofPsalm($psalm), $cwd);
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
     }
 
     /**
@@ -291,7 +366,9 @@ final readonly class Migrate
 
         foreach ($parsed as $relative => $fixture) {
             if ($fixture['run']) {
-                $phpts[$relative] = Phpt::fromFile($fixture['phpt']);
+                $phpt = Phpt::fromFile($fixture['phpt']);
+                // never run a --SKIPIF-- script: its directives decided that the fixture runs here
+                $phpts[$relative] = new Phpt($phpt->code, $phpt->expectation, $phpt->arguments, $phpt->codeFirstLine, null, $phpt->xfail, $phpt->path, $phpt->conflicts);
             }
         }
 
@@ -314,6 +391,14 @@ final readonly class Migrate
     {
         $issues = [];
 
+        if ($fixture['unmet'] !== null) {
+            foreach ($fixture['expected'] as $expected) {
+                if ($expected['line'] === null || $fixture['absorbs']) {
+                    throw new \DomainException(\sprintf('--EXPECTF-- needs a run to place its issues, and the fixture is skipped here (%s): migrate where it runs', $fixture['unmet']));
+                }
+            }
+        }
+
         if ($fixture['run']) {
             if ($result === null || $result->outcome !== Outcome::Passed) {
                 throw new \DomainException($runFailure ?? 'the original .phpt does not pass in 0.4 mode, so nothing can be taken from its run');
@@ -327,34 +412,18 @@ final readonly class Migrate
         }
 
         $markers = [];
-        $fixedTypes = \array_column(\array_filter($fixture['expected'], static fn(array $expected): bool => $expected['line'] !== null), 'type', 'type');
+        $lines = self::resolveLines($fixture['expected'], $issues);
 
-        foreach ($fixture['expected'] as $expected) {
-            $line = $expected['line'];
-
-            // a fixed row may take the very issue the `on line %d` row is matched to here
-            if ($line === null && isset($fixedTypes[$expected['type']])) {
-                throw new \DomainException('an issue `on line %d` of a type a fixed-line expectation has too, so it is not certain which issue is its own');
-            }
-
-            if ($line === null) {
-                $candidates = \array_values(\array_filter($issues, static fn(Issue $issue): bool => $issue->type === $expected['type'] && self::matches($expected['message'], $issue->message)));
-
-                if (\count($candidates) !== 1) {
-                    throw new \DomainException(\sprintf('an issue `on line %%d` that %s issue of the original run matches', $candidates === [] ? 'no' : 'more than one'));
-                }
-
-                $line = $candidates[0]->line;
-            }
-
-            $markers[$line - $fixture['firstLine'] + 1][] = [$expected['type'], $expected['text']];
+        foreach ($fixture['expected'] as $i => $expected) {
+            $markers[($expected['line'] ?? $lines[$i]) - $fixture['firstLine'] + 1][] = [$expected['type'], $expected['text']];
         }
 
         $code = $fixture['code'];
         $converted = null;
         $checks = [];
 
-        if (CheckTypeConversion::hasTag($code)) {
+        // a fixture skipped here keeps its tags, which Psalm checks wherever it runs
+        if ($fixture['unmet'] === null && CheckTypeConversion::hasTag($code)) {
             foreach ($issues as $issue) {
                 if ($issue->type === 'CheckType') {
                     throw new \DomainException('a @psalm-check-type the original expects to fail, which assertType() would turn into a failing fixture');
@@ -369,10 +438,209 @@ final readonly class Migrate
                 $moved[$lines[$line] ?? throw new \DomainException('an expected issue on a line of a @psalm-check-type docblock')] = $directives;
             }
 
-            $converted = $checks === [] ? null : self::placeMarkers($converted . "\n", $moved);
+            $converted = $checks === [] ? null : self::withDirectives(self::placeMarkers($converted . "\n", $moved), $fixture['directives']);
         }
 
-        return ['code' => self::placeMarkers($code . "\n", $markers), 'converted' => $converted, 'checks' => $checks];
+        return ['code' => self::withDirectives(self::placeMarkers($code . "\n", $markers), $fixture['directives']), 'converted' => $converted, 'checks' => $checks];
+    }
+
+    /**
+     * The code with `// psalm-tester:` directive lines right after its opening tag.
+     *
+     * @param list<string> $directives
+     * @throws \DomainException
+     */
+    private static function withDirectives(string $code, array $directives): string
+    {
+        if ($directives === []) {
+            return $code;
+        }
+
+        if (!\str_starts_with($code, '<?php') || \preg_match('/^<\?php([ \t]*)(\r?\n)?/', $code, $match) !== 1) {
+            throw new \DomainException('--SKIPIF-- with a --FILE-- that does not open with <?php, where the directives go');
+        }
+
+        $lines = \implode("\n", \array_map(static fn(string $directive): string => '// psalm-tester: ' . $directive, $directives));
+
+        // keep what follows the tag on its own line, never on a comment line
+        return '<?php' . "\n" . $lines . "\n" . \substr($code, \strlen($match[0]));
+    }
+
+    /**
+     * The lines of the `on line %d` expectations, from one exact matching of every expectation row
+     * (fixed line or `%d`) to a distinct issue of the original run it matches on its own: same type,
+     * the fixed line if it has one, and its message pattern. The markers are written only when every
+     * such matching gives the same markers (line, type, text); none, or matchings that place markers
+     * differently, are flagged. A `%r` with a lookaround depends on the text around the message, so
+     * it cannot be matched row by row and is flagged.
+     *
+     * Rows that read the same, and issues that read the same, are interchangeable, so a matching is
+     * a flow between such classes. Every matching gives the same markers when no count of the rows of
+     * one marker (type, text) on one line can drop: a marker's rows are a fixed number, so a count
+     * can only rise while another of the same marker drops. The check routes all edges of one
+     * (marker, line) through one shared node, so a row may leave there by another row's edge: that
+     * over-approximates the matchings, and can flag a fixture whose markers are in fact unique, never
+     * accept one whose markers are not.
+     *
+     * @param list<Expected> $expected
+     * @param list<Issue> $issues
+     * @return array<int, int> expectation index => line
+     * @throws \DomainException
+     */
+    private static function resolveLines(array $expected, array $issues): array
+    {
+        if (\array_filter($expected, static fn(array $row): bool => $row['line'] === null) === []) {
+            return [];
+        }
+
+        $rowClasses = [];
+
+        foreach ($expected as $i => $row) {
+            // a raw regex can depend on the rest of the output (lookarounds, conditions on other rows' groups)
+            if (self::mayBeRaw($row['message'])) {
+                throw new \DomainException('an issue `on line %d` in a fixture whose expectations use %r, which cannot be matched to one issue on its own');
+            }
+
+            $rowClasses[$row['type'] . "\0" . $row['message'] . "\0" . (string) $row['line']][] = $i;
+        }
+
+        $issueClasses = [];
+
+        foreach ($issues as $i => $issue) {
+            $issueClasses[$issue->type . "\0" . $issue->line . "\0" . $issue->message][] = $i;
+        }
+
+        $rows = \array_values($rowClasses);
+        $classes = \array_values($issueClasses);
+        $first = \count($rows) + 2;
+        // nodes: 0 source, 1 sink, row classes from 2, issue classes from $first
+        $edges = [];
+        $groups = [];
+        $pairs = [];
+
+        foreach ($rows as $r => $members) {
+            $row = $expected[$members[0]];
+            $edges[] = [0, 2 + $r, \count($members)];
+
+            foreach ($classes as $c => $alike) {
+                $issue = $issues[$alike[0]];
+
+                if ($issue->type === $row['type'] && ($row['line'] === null || $issue->line === $row['line']) && self::matches($row['message'], $issue->message)) {
+                    $groups[\count($edges)] = $row['type'] . "\0" . (string) $row['text'] . "\0" . $issue->line;
+                    $pairs[\count($edges)] = [$r, $c];
+                    $edges[] = [2 + $r, $first + $c, \count($alike)];
+                }
+            }
+        }
+
+        foreach ($classes as $c => $alike) {
+            $edges[] = [$first + $c, 1, \count($alike)];
+        }
+
+        $nodes = $first + \count($classes);
+        [$total, $flow] = self::maxFlow($nodes, $edges);
+
+        if ($total !== \count($expected)) {
+            throw new \DomainException('an issue `on line %d` that no issue of the original run matches');
+        }
+
+        $counts = [];
+
+        foreach ($groups as $e => $group) {
+            $counts[$group] = ($counts[$group] ?? 0) + $flow[$e];
+        }
+
+        foreach ($counts as $group => $count) {
+            if ($count === 0) {
+                continue;
+            }
+
+            // the group's edges go through one more node, whose way on is capped at one fewer
+            $capped = [];
+
+            foreach ($edges as $e => [$from, $to, $capacity]) {
+                $capped[] = ($groups[$e] ?? null) === $group ? [$from, $nodes, $capacity] : [$from, $to, $capacity];
+            }
+
+            $through = [];
+
+            foreach ($edges as $e => [, $to, $capacity]) {
+                if (($groups[$e] ?? null) === $group) {
+                    $through[] = [$nodes + 1, $to, $capacity];
+                }
+            }
+
+            if (self::maxFlow($nodes + 2, [...$capped, [$nodes, $nodes + 1, $count - 1], ...$through])[0] === \count($expected)) {
+                throw new \DomainException('an issue `on line %d` that more than one issue of the original run matches');
+            }
+        }
+
+        $lines = [];
+
+        foreach ($pairs as $e => [$r, $c]) {
+            for ($n = 0; $n < ($flow[$e] ?? 0); ++$n) {
+                $index = \array_shift($rows[$r]);
+
+                if ($expected[$index]['line'] === null) {
+                    $lines[$index] = $issues[$classes[$c][0]]->line;
+                }
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Maximum flow from node 0 to node 1 along shortest augmenting paths.
+     *
+     * @param list<array{int, int, int}> $edges from, to, capacity
+     * @return array{int, list<int>} the flow's value and each edge's flow
+     */
+    private static function maxFlow(int $nodes, array $edges): array
+    {
+        $flow = \array_fill(0, \count($edges), 0);
+        $total = 0;
+
+        while (true) {
+            // node => [edge, 1] reached along the edge, [edge, -1] against it
+            /** @var array<int, array{int, int}> $previous */
+            $previous = [0 => [0, 0]];
+            $queue = [0];
+
+            while ($queue !== [] && !isset($previous[1])) {
+                $node = \array_shift($queue);
+
+                foreach ($edges as $e => [$from, $to, $capacity]) {
+                    if ($from === $node && !isset($previous[$to]) && $flow[$e] < $capacity) {
+                        $previous[$to] = [$e, 1];
+                        $queue[] = $to;
+                    } elseif ($to === $node && !isset($previous[$from]) && $flow[$e] > 0) {
+                        $previous[$from] = [$e, -1];
+                        $queue[] = $from;
+                    }
+                }
+            }
+
+            if (!isset($previous[1]) || $nodes < 2) {
+                return [$total, $flow];
+            }
+
+            $amount = \PHP_INT_MAX;
+            $path = [];
+
+            for ($node = 1; $node !== 0;) {
+                [$e, $direction] = $previous[$node] ?? throw new \LogicException('a broken augmenting path');
+                $path[] = [$e, $direction];
+                $amount = \min($amount, $direction === 1 ? $edges[$e][2] - $flow[$e] : $flow[$e]);
+                $node = $direction === 1 ? $edges[$e][0] : $edges[$e][1];
+            }
+
+            foreach ($path as [$e, $direction]) {
+                $flow[$e] += $direction * $amount;
+            }
+
+            $total += $amount;
+        }
     }
 
     /**
@@ -540,7 +808,9 @@ final readonly class Migrate
     {
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
-        $evidence = (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1)[0];
+        $answer = Requirements::evaluate($suite, $sources, $psalm, $this->cwd);
+        $skipped = \is_string($answer) ? [] : $answer['skipped'];
+        $evidence = \is_string($answer) ? new Evidence($answer) : (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1, [\array_keys($skipped)])[0];
         // the same check as run: a run is about the bytes it read, so no verdict comes from a changed suite
         $drift = (new Cli($this->cwd, $this->out, $this->out))->drift($suite, $sources);
 
@@ -548,7 +818,7 @@ final readonly class Migrate
             throw new \RuntimeException(\implode('; ', $drift) . ' while Psalm analysed the suite');
         }
 
-        return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, []);
+        return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], $skipped);
     }
 
     /**
@@ -679,7 +949,7 @@ final readonly class Migrate
     }
 
     /**
-     * @return array{string, string} the group key (the --ARGS-- words) and the config they name
+     * @return array{string, string, bool} the group key (the config named and taint), the config and whether taint analysis is on
      */
     private function config(string $arguments, string $defaultConfig): array
     {
@@ -690,6 +960,8 @@ final readonly class Migrate
         }
 
         $config = $defaultConfig;
+        $taint = false;
+        $named = false;
 
         for ($i = 0, $count = \count($tokens); $i < $count; ++$i) {
             $token = $tokens[$i];
@@ -698,10 +970,18 @@ final readonly class Migrate
                 continue;
             }
 
+            // a property of the suite: runTaintAnalysis="true" in its psalm.xml
+            if ($token === '--taint-analysis') {
+                $taint = true;
+
+                continue;
+            }
+
             if (\preg_match('/^(?:--config=|-c)(.+)$/', $token, $match) === 1 || (\in_array($token, ['--config', '-c'], true) && isset($tokens[$i + 1]))) {
                 $path = $match[1] ?? $tokens[++$i];
                 $real = \realpath($this->absolute($path));
                 $config = $real !== false ? $real : throw new \DomainException(\sprintf('--ARGS-- names a config that does not exist (%s)', $path));
+                $named = true;
 
                 continue;
             }
@@ -709,12 +989,14 @@ final readonly class Migrate
             throw new \DomainException(\sprintf('--ARGS-- %s has no suite equivalent', $token));
         }
 
-        return [\implode("\0", $tokens), $config];
+        // one group per config and taint, in any order and whatever arguments the runner implies
+        return [\implode("\0", \array_filter([$named ? '--config=' . $config : '', $taint ? '--taint-analysis' : ''])), $config, $taint];
     }
 
     /**
-     * A lone marker trails its line when the line ends in code; several markers, or a line ending
-     * in a `//` comment, stack on their own lines above it, which needs the line to start with code.
+     * The markers of a line are one `// error:` list. It trails its line when the line ends in code;
+     * for a line ending in a `//` comment it goes on its own line above, which needs the line to start
+     * with code.
      *
      * Every placement is checked by reading the result back: each marker must apply to the line it
      * was written for, so nothing lands in inline HTML or a string.
@@ -737,14 +1019,14 @@ final readonly class Migrate
 
             [$trails, $starts] = $layout[$line];
 
-            $texts = \array_map(static fn(array $directive): string => '// error: ' . $directive[0] . ($directive[1] === null ? '' : ' "' . $directive[1] . '"'), $directives);
+            $text = '// error: ' . SourceIndex::markerList($directives);
 
-            if (\count($directives) === 1 && $trails) {
-                $lines[$line - 1] .= ' ' . $texts[0];
+            if ($trails) {
+                $lines[$line - 1] .= ' ' . $text;
             } elseif ($starts) {
                 $indent = \substr($lines[$line - 1], 0, \strspn($lines[$line - 1], " \t"));
-                $lines[$line - 1] = \implode("\n", [...\array_map(static fn(string $text): string => $indent . $text, $texts), $lines[$line - 1]]);
-                $inserted += \count($directives);
+                $lines[$line - 1] = $indent . $text . "\n" . $lines[$line - 1];
+                ++$inserted;
             } else {
                 throw new \DomainException('an expected issue on a line no marker can address (inside a string, a comment or inline HTML)');
             }
@@ -823,6 +1105,15 @@ final readonly class Migrate
     }
 
     /**
+     * Whether an EXPECTF pattern may hold a raw `%r...%r` regex. PHPUnit pairs the `%r` delimiters
+     * before it reads `%%`, so a `%r` after a `%` counts too (`%%r(?<=%)foo%%r` matches `%foo%`).
+     */
+    private static function mayBeRaw(string $format): bool
+    {
+        return \str_contains($format, '%r');
+    }
+
+    /**
      * The longest literal part of an EXPECTF message, between format specifiers: raw `%r...%r`
      * sections first, as PHPUnit pairs them (across lines too), then `%%` and the other specifiers.
      */
@@ -841,7 +1132,29 @@ final readonly class Migrate
         return $parts[0] ?? '';
     }
 
-    private function suiteConfig(string $config, string $suiteDir): string
+    private static function configRoot(string $config): ?\DOMElement
+    {
+        $dom = new \DOMDocument();
+
+        return @$dom->load($config) ? $dom->documentElement : null;
+    }
+
+    private static function classMustBeFinalHandler(?\DOMElement $root): ?\DOMElement
+    {
+        foreach ($root?->childNodes ?? [] as $section) {
+            if ($section instanceof \DOMElement && $section->localName === 'issueHandlers') {
+                foreach ($section->childNodes as $handler) {
+                    if ($handler instanceof \DOMElement && $handler->localName === 'ClassMustBeFinal') {
+                        return $handler;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function suiteConfig(string $config, string $suiteDir, bool $taint): string
     {
         // the suite's config lives elsewhere, where relative includes would not resolve; Psalm reads paths
         // in included elements from the config's directory, so they are rebased with the rest below
@@ -863,6 +1176,15 @@ final readonly class Migrate
         if (!$root->hasAttribute('findUnusedCode')) {
             $root->setAttribute('findUnusedCode', 'false');
         }
+
+        // 0.4 passed `--taint-analysis`; the suite's config says it. Without it the config decides, as in 0.4.
+        if ($taint) {
+            $root->setAttribute('runTaintAnalysis', 'true');
+        }
+
+        // File arguments never reported issues in files outside them, such as a project class Psalm finds
+        // in vendor/; and they never reported ClassMustBeFinal, which project mode does for fixture classes.
+        $root->setAttribute('hideExternalErrors', 'true');
 
         foreach (['autoloader', 'errorBaseline', 'cacheDirectory'] as $attribute) {
             if ($root->hasAttribute($attribute)) {
@@ -912,6 +1234,26 @@ final readonly class Migrate
 
         $projectFiles->append("\n    ");
         $root->append('    ', $projectFiles, "\n");
+        $handlers = null;
+
+        foreach ($root->childNodes as $child) {
+            if ($child instanceof \DOMElement && $child->localName === 'issueHandlers') {
+                $handlers = $child;
+            }
+        }
+
+        if ($handlers === null) {
+            $handlers = $element('issueHandlers');
+            $handlers->append("\n    ");
+            $root->append('    ', $handlers, "\n");
+        }
+
+        // a handler the config sets for it stays as the user wrote it
+        if (self::classMustBeFinalHandler($root) === null) {
+            $handler = $element('ClassMustBeFinal');
+            $handler->setAttribute('errorLevel', 'suppress');
+            $handlers->append('    ', $handler, "\n    ");
+        }
 
         return (string) $dom->saveXML();
     }

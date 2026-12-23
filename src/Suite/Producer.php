@@ -15,7 +15,8 @@ interface Producer
     /**
      * @param list<Suite> $suites
      * @param positive-int $jobs suites analysed at a time
+     * @param array<int, list<string>> $skipped by the index of a suite: fixtures to leave out of the analysis (real paths)
      * @return list<Evidence> in the order of $suites
      */
-    public function produceAll(array $suites, int $jobs): array;
+    public function produceAll(array $suites, int $jobs, array $skipped = []): array;
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Tests\Suite;
 
+use AliesDev\PsalmTester\Suite\Requirements;
+use AliesDev\PsalmTester\Suite\Suite;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 
@@ -673,6 +675,294 @@ final class RunTest extends SuiteTestCase
         self::assertStringNotContainsString('fixtures/Forbidden.php', $out);
     }
 
+    public function testPhpAndExtensionRequirementsAreAnsweredByTheRunningPhp(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/OldPhp.php' => "<?php\n// psalm-tester: requires php <7.0\n\$_ = new Acme\\Missing();\n",
+            'fixtures/NoExt.php' => "<?php\n// psalm-tester: requires ext-psalm_tester_none\n\$_ = new Acme\\Missing();\n",
+            'fixtures/Json.php' => "<?php\n// psalm-tester: requires php >=8.2\n// psalm-tester: requires ext-json\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString(\sprintf("  SKIPPED    fixtures/OldPhp.php\n             requires php <7.0, running: %s\n", \PHP_VERSION), $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/NoExt.php\n             requires ext-psalm_tester_none, which is not loaded\n", $out);
+        self::assertStringContainsString("  PASS       fixtures/Json.php\n", $out);
+    }
+
+    public function testASuiteWithoutFixturesIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy();
+
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
+    }
+
+    public function testAScopedRunsControlIsNoFixtureThatIsSkipped(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Plain.php' => "<?php\n\necho example_answer();\n",
+            'fixtures/Old.php' => "<?php\n// psalm-tester: requires php <7\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+        ]);
+
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
+    }
+
+    public function testAScopedRunsControlIsReadBeforeTheRun(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Plain.php' => "<?php\n\necho example_answer();\n", 'fixtures/Late.php' => "<?php\n"]);
+
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        // Late.php becomes a control during the run, one whose requirement does not hold: neither revision is one
+        \putenv('TAMPER=late-control');
+        [$exitCode, $out] = self::cli(['run', self::TAMPERING_PSALM, $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
+    }
+
+    public function testAScopedRunsSkipAnswersAreAboutItsSelection(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Plain.php' => "<?php\n\necho example_answer();\n",
+            'fixtures/Old.php' => "<?php\n// psalm-tester: requires php <7\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+        ]);
+
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        $scoped = Suite::load($suite)->scoped([(string) \realpath($suite . '/fixtures/Plain.php')]);
+
+        // Old.php is answered for the control only: an issue on it is outside the selection, not on a skipped fixture
+        self::assertSame(['skipped' => [], 'control' => false], Requirements::evaluate($scoped, $scoped->snapshot(), self::ROOT . '/vendor/bin/psalm', self::ROOT));
+    }
+
+    public function testTheJsonReportGivesTheReasonOfASkippedFixture(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Missing.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n",
+            // the second directive of a name is the one that does not hold
+            'fixtures/Php.php' => "<?php\n// psalm-tester: requires php >=8\n// psalm-tester: requires php <8\n\$_ = new Acme\\Missing();\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', '--format=json', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        /** @var array{suites: list<array{files: list<array{file: string, details: list<array<string, mixed>>}>}>} $report */
+        $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
+        $details = static fn(string $fixture): array => \array_map(
+            static fn(array $detail): array => \array_diff_key($detail, ['file' => true]),
+            \array_values(\array_filter(\array_column($report['suites'][0]['files'], 'details', 'file'), static fn(string $file): bool => \str_ends_with($file, 'fixtures/' . $fixture), \ARRAY_FILTER_USE_KEY))[0],
+        );
+        self::assertSame([['kind' => 'skipped', 'line' => 3, 'message' => 'requires acme/not-installed, which is not installed']], $details('Missing.php'));
+        self::assertSame([['kind' => 'skipped', 'line' => 3, 'message' => 'requires php <8, running: ' . \PHP_VERSION]], $details('Php.php'));
+    }
+
+    public function testSkippedFixturesJoinTheIgnoreFilesPsalmReads(): void
+    {
+        $suite = $this->exampleCopy([
+            'psalm.xml' => self::config('<directory name="fixtures"/><directory name="support"/><ignoreFiles><file name="extra/One.php"/></ignoreFiles><ignoreFiles><file name="extra/Two.php"/></ignoreFiles>'),
+            'extra/One.php' => "<?php\n",
+            'extra/Two.php' => "<?php\n",
+            'fixtures/Missing.php' => "<?php\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Missing.php\n", $out);
+    }
+
+    public function testASelectionOfSkippedFixturesSaysSo(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Missing.php' => "<?php\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Missing.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('Every selected fixture is skipped, so nothing was analysed.', $out);
+        self::assertStringContainsString("1 of the suite's 4 fixtures selected, 0 analysed", $out);
+        self::assertStringNotContainsString('No positive control', $out);
+    }
+
+    public function testAFixtureWhoseRequirementDoesNotHoldIsSkippedAndNotAnalysed(): void
+    {
+        $suite = $this->exampleCopy([
+            // wrong in every way, but never analysed: an unknown class, a wrong type, a missing error
+            'fixtures/Missing.php' => "<?php\n// psalm-tester: requires acme/not-installed ^1.0\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('string', new Acme\\Missing());\n",
+            'fixtures/Old.php' => "<?php\n# psalm-tester: requires vimeo/psalm <1.0\n\$_ = example_forbidden(); // error: InvalidArgument\n",
+            'fixtures/NoClass.php' => "<?php\n// psalm-tester: requires class Acme\\Missing\n\$_ = new Acme\\Missing();\n",
+            // these hold, so the fixture is analysed and its wrong expectation fails
+            'fixtures/Held.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n// psalm-tester: requires class Psalm\\Config\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('string', example_answer());\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Missing.php\n             requires acme/not-installed ^1.0, which is not installed\n", $out);
+        self::assertMatchesRegularExpression('~  SKIPPED    fixtures/Old.php\n             requires vimeo/psalm <1.0, installed: \S+\n~', $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/NoClass.php\n             requires class Acme\\Missing, which does not exist here\n", $out);
+        self::assertStringContainsString('Held.php:7: assertType(): expected string, actual 42.', $out);
+        self::assertStringContainsString('Fixtures: 3 passed, 1 failed, 0 unchecked, 3 skipped. Exit code 2.', $out);
+        self::assertSame([], \glob($suite . '/.psalm-tester-*'), 'The config copy is removed.');
+        self::assertStringNotContainsString('ignoreFiles', (string) \file_get_contents($suite . '/psalm.xml'));
+
+        \file_put_contents($suite . '/fixtures/Held.php', "<?php\n// psalm-tester: requires vimeo/psalm\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n");
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testASuiteOfSkippedFixturesIsUnchecked(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Answer.php' => "<?php\n// psalm-tester: requires acme/not-installed\n", 'fixtures/Forbidden.php' => "<?php\n// psalm-tester: requires acme/not-installed\n"]);
+        \unlink($suite . '/fixtures/Nested/Scope.php');
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('Every fixture of the suite is skipped, so nothing was analysed.', $out);
+    }
+
+    public function testAMalformedOrLateDirectiveFailsItsFixture(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Bad.php' => "<?php\n// psalm-tester: requires acme/x not-a-constraint\n// psalm-tester: needs php 8.4\n\$_ = 1;\n// psalm-tester: requires acme/x\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('Bad.php:2: malformed marker `// psalm-tester: requires acme/x not-a-constraint`: not a Composer version constraint', $out);
+        self::assertStringContainsString('Bad.php:3: malformed marker `// psalm-tester: needs php 8.4`: expected `psalm-tester: requires vendor/package [constraint]`', $out);
+        self::assertStringContainsString('Bad.php:5: malformed marker `// psalm-tester: requires acme/x`: a directive goes before the first statement (after `declare(...);` if there is one).', $out);
+    }
+
+    public function testDirectivesGoInLineCommentsOfFixturesAfterAnyDeclare(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Declared.php' => "<?php declare(strict_types=1);\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n",
+            'fixtures/Block.php' => "<?php\n/* psalm-tester: requires acme/not-installed */\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+            'support/directive.php' => "<?php\n// psalm-tester: requires acme/not-installed\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Declared.php\n", $out);
+        self::assertStringContainsString('Block.php:2: malformed marker `/* psalm-tester: requires acme/not-installed */`: a directive is a `//` or `#` comment line, not a block comment.', $out);
+        self::assertStringContainsString('directive.php:2: a `requires` directive works in fixtures only; a support file is always analysed.', $out);
+    }
+
+    public function testASkippedFixtureStillFailsOnWhatItsSourceGetsWrong(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Placeholder.php' => "<?php\n// psalm-tester: requires acme/not-installed\nuse function Psalm\\Testing\\assertType;\n\$_ = example_forbidden(); // error: ?\nassertType('?', 1);\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(2, $exitCode, $out);
+        self::assertStringContainsString('Placeholder.php:4: `// error: ?` is a placeholder: run psalm-tester bless where the fixture runs.', $out);
+        self::assertStringContainsString("Placeholder.php:5: assertType('?') is a placeholder: run psalm-tester bless where the fixture runs.", $out);
+
+        [$exitCode, , $err] = self::cli(['bless', $suite . '/fixtures/Placeholder.php']);
+
+        self::assertSame(1, $exitCode);
+        self::assertStringContainsString('Placeholder.php is skipped (requires acme/not-installed, which is not installed): bless needs it analysed', $err);
+    }
+
+    public function testRequirementsAreAnsweredByTheProjectOfTheAnalysingPsalmAlone(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Package.php' => "<?php\n// psalm-tester: requires acme/other ^1.0\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+            // psalm-tester's process has these; the selected project does not
+            'fixtures/Psalm.php' => "<?php\n// psalm-tester: requires vimeo/psalm\n",
+            'fixtures/Isolated.php' => "<?php\n// psalm-tester: requires class AliesDev\\PsalmTester\\Suite\\Cli\n",
+        ]);
+        $vendor = $this->fakeVendor("\\Composer\\InstalledVersions::reload(require __DIR__ . '/composer/installed.php');\n");
+
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Package.php\n", $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Psalm.php\n             requires vimeo/psalm, which is not installed\n", $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Isolated.php\n             requires class AliesDev\\PsalmTester\\Suite\\Cli, which does not exist here\n", $out);
+
+        $loose = $this->scratchDir() . '/psalm';
+        \copy(self::ROOT . '/vendor/bin/psalm', $loose);
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $loose, $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString($loose . ' is not in a Composer vendor directory, so `requires` cannot be answered for the project it analyses.', $out);
+
+        // a bin/psalm symlinked to another installation's proxy: two vendors claim it
+        \unlink($vendor . '/bin/psalm');
+        \symlink(self::ROOT . '/vendor/bin/psalm', $vendor . '/bin/psalm');
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('/bin/psalm and its real path belong to different Composer vendor directories', $out);
+    }
+
+    public function testARequirementWithoutAnAnswerLeavesTheSuiteUnchecked(): void
+    {
+        // autoloading this class throws: no answer, not a skip
+        $suite = $this->exampleCopy(['fixtures/Broken.php' => "<?php\n// psalm-tester: requires class AliesDev\\PsalmTester\\Tests\\Fixtures\\SkipIf\\Broken\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('could not be answered with', $out);
+        self::assertStringContainsString('RuntimeException: Broken fails to load.', $out);
+
+        // an autoloader that prints a plausible answer and stops: not this probe's answer
+        $vendor = $this->fakeVendor("echo '[null]';\nexit(0);\n");
+        $suite = $this->exampleCopy(['fixtures/Needs.php' => "<?php\n// psalm-tester: requires acme/other\n"]);
+        [$exitCode, $out] = self::cli(['run', '--psalm=' . $vendor . '/bin/psalm', $suite]);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('could not be answered with', $out);
+    }
+
+    /**
+     * A Composer installation of its own: acme/other 1.2.0 installed, an autoloader that maps none of
+     * psalm-tester, and a bin/psalm proxy that runs psalm-tester's Psalm.
+     *
+     * @return string the vendor directory
+     */
+    private function fakeVendor(string $autoload): string
+    {
+        $vendor = $this->scratchDir() . '/vendor';
+        \mkdir($vendor . '/bin', 0777, true);
+        \mkdir($vendor . '/composer');
+        \file_put_contents($vendor . '/bin/psalm', \sprintf("<?php\nrequire %s;\n", \var_export(self::ROOT . '/vendor/bin/psalm', true)));
+        $installed = "['root' => ['name' => 'acme/root', 'pretty_version' => '1.0.0', 'version' => '1.0.0.0', 'reference' => null, 'type' => 'project', 'install_path' => __DIR__ . '/../..', 'aliases' => [], 'dev' => true], 'versions' => ['acme/other' => ['pretty_version' => '1.2.0', 'version' => '1.2.0.0', 'reference' => null, 'type' => 'library', 'install_path' => __DIR__ . '/../acme/other', 'aliases' => [], 'dev_requirement' => false]]]";
+        \file_put_contents($vendor . '/composer/installed.php', "<?php return {$installed};\n");
+        \file_put_contents($vendor . '/autoload.php', \sprintf(
+            "<?php\nrequire %s;\nspl_autoload_register(static function (string \$class): void { if (str_starts_with(\$class, 'Composer\\\\Semver\\\\')) { require %s . str_replace('\\\\', '/', substr(\$class, 15)) . '.php'; } });\n%s",
+            \var_export(self::ROOT . '/vendor/composer/InstalledVersions.php', true),
+            \var_export(self::ROOT . '/vendor/composer/semver/src/', true),
+            $autoload,
+        ));
+
+        return $vendor;
+    }
+
     public function testManyErrorsOutsideTheSuitesFilesPrintABoundedSummary(): void
     {
         $files = ['fixtures/Wrong.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('int', example_answer());\n"];
@@ -716,7 +1006,7 @@ final class RunTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         /** @var array{suites: list<array{scope: array{fixtures: int, total: int}, files: list<array{file: string, verdict: string}>}>} $report */
         $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
-        self::assertSame(['fixtures' => 1, 'total' => 5], $report['suites'][0]['scope']);
+        self::assertSame(['fixtures' => 1, 'analysed' => 1, 'total' => 5], $report['suites'][0]['scope']);
         self::assertSame(
             [[\basename($suite) . '/fixtures/Answer.php', 'pass'], [\basename($suite) . '/support/functions.php', 'pass']],
             \array_map(static fn(array $file): array => [\substr($file['file'], \strlen(\dirname($suite)) + 1), $file['verdict']], $report['suites'][0]['files']),
@@ -724,7 +1014,7 @@ final class RunTest extends SuiteTestCase
 
         [, $text] = self::cli(['run', $suite . '/fixtures/Answer.php']);
 
-        self::assertStringContainsString("  Scoped run: Psalm analysed 1 of the suite's 5 fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
+        self::assertStringContainsString("  Scoped run: 1 of the suite's 5 fixtures selected, 1 analysed with support/; what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
         self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
     }
 

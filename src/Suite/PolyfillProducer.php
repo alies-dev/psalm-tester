@@ -49,17 +49,18 @@ final readonly class PolyfillProducer implements Producer
     /**
      * One Psalm process per suite, up to $jobs at a time. The polyfill is loaded as a `<pluginClass>`
      * through a copy of psalm.xml (ConfigCopy), autoloaded like any plugin; the suite's psalm.xml is
-     * never changed. From before a copy of psalm.xml exists until
-     * every one is gone again, an interrupt (SIGINT, SIGTERM, with ext-pcntl) kills each running Psalm
+     * never changed. The copy also leaves out a suite's skipped fixtures. From before a copy of psalm.xml
+     * exists until every one is gone again, an interrupt (SIGINT, SIGTERM, with ext-pcntl) kills each running Psalm
      * with the processes it started, removes this run's files and ends psalm-tester with the usual
      * status, 128 + the signal.
      *
      * @param list<Suite> $suites
      * @param positive-int $jobs
+     * @param array<int, list<string>> $skipped by the index of a suite: fixtures to leave out of the analysis (real paths)
      * @return list<Evidence> in the order of $suites
      */
     #[\Override]
-    public function produceAll(array $suites, int $jobs): array
+    public function produceAll(array $suites, int $jobs, array $skipped = []): array
     {
         /** @var array<int, Live> $live */
         $live = [];
@@ -80,7 +81,7 @@ final readonly class PolyfillProducer implements Producer
                     $this->reap($running, $live, $evidence);
                 }
 
-                $started = $this->start($suite, $i, $live);
+                $started = $this->start($suite, $i, $live, $skipped[$i] ?? []);
 
                 if ($started instanceof Evidence) {
                     $evidence[$i] = $started;
@@ -107,11 +108,16 @@ final readonly class PolyfillProducer implements Producer
      * Writes the suite's copy of psalm.xml and starts Psalm on it.
      *
      * @param array<int, Live> $live
+     * @param list<string> $skipped
      * @param-out array<int, Live> $live
      * @return Run|Evidence
      */
-    private function start(Suite $suite, int $key, array &$live): array|Evidence
+    private function start(Suite $suite, int $key, array &$live, array $skipped): array|Evidence
     {
+        if ($skipped !== [] && \count($skipped) === \count($suite->fixtures)) {
+            return new Evidence($suite->scope === null ? 'Every fixture of the suite is skipped, so nothing was analysed.' : 'Every selected fixture is skipped, so nothing was analysed.');
+        }
+
         $path = ConfigCopy::pathBeside($suite->config);
 
         if ($path === null) {
@@ -131,7 +137,11 @@ final readonly class PolyfillProducer implements Producer
             return new Evidence(\sprintf('Failed to create the temporary directory %s for the Psalm run.', $scratch));
         }
 
-        $config = ConfigCopy::write($suite->config, $path, $suite->scope === null ? null : self::scopeTo($suite));
+        $config = ConfigCopy::write($suite->config, $path, match (true) {
+            $suite->scope !== null => self::scopeTo($suite, $skipped),
+            $skipped !== [] => self::ignoring($skipped),
+            default => null,
+        });
 
         if (\is_string($config)) {
             @\unlink($path);
@@ -268,22 +278,16 @@ final readonly class PolyfillProducer implements Producer
     }
 
     /**
-     * A scoped run's projectFiles: the selected fixtures and support/, keeping what the config ignores.
+     * A scoped run's projectFiles: the selected fixtures but the skipped ones, and support/, keeping
+     * what the config ignores.
      *
+     * @param list<string> $skipped
      * @return \Closure(\DOMElement, \Closure(string): \DOMElement): ?string
      */
-    private static function scopeTo(Suite $suite): \Closure
+    private static function scopeTo(Suite $suite, array $skipped): \Closure
     {
-        return static function (\DOMElement $root, \Closure $element) use ($suite): ?string {
-            $projectFiles = null;
-
-            foreach ($root->childNodes as $child) {
-                if ($child instanceof \DOMElement && $child->localName === 'projectFiles') {
-                    $projectFiles = $child;
-
-                    break;
-                }
-            }
+        return static function (\DOMElement $root, \Closure $element) use ($suite, $skipped): ?string {
+            $projectFiles = self::firstChild($root, 'projectFiles');
 
             if ($projectFiles === null) {
                 return 'psalm.xml has no <projectFiles>, so the run cannot be scoped to the selected fixtures: run the whole suite.';
@@ -295,7 +299,7 @@ final readonly class PolyfillProducer implements Producer
                 }
             }
 
-            foreach ($suite->fixtures as $fixture) {
+            foreach (\array_diff($suite->fixtures, $skipped) as $fixture) {
                 $file = $element('file');
                 $file->setAttribute('name', $fixture);
                 $projectFiles->appendChild($file);
@@ -503,6 +507,53 @@ final readonly class PolyfillProducer implements Producer
             && \is_int($line) && $line > 0
             && \array_key_exists('reason', $witness) && ($reason === null || \is_string($reason))
             && \array_key_exists('bless', $witness) && ($bless === null || \is_string($bless));
+    }
+
+    /**
+     * Adds the skipped fixtures to the <ignoreFiles> of the <projectFiles> Psalm reads (the first).
+     *
+     * @param non-empty-list<string> $skipped
+     * @return \Closure(\DOMElement, \Closure(string): \DOMElement): ?string
+     */
+    private static function ignoring(array $skipped): \Closure
+    {
+        return static function (\DOMElement $root, \Closure $element) use ($skipped): ?string {
+            $projectFiles = self::firstChild($root, 'projectFiles');
+
+            if ($projectFiles === null) {
+                return 'psalm.xml has no <projectFiles>, so the skipped fixtures cannot be left out.';
+            }
+
+            // Psalm reads the first <ignoreFiles>
+            $ignore = self::firstChild($projectFiles, 'ignoreFiles');
+
+            if ($ignore === null) {
+                $ignore = $element('ignoreFiles');
+                $projectFiles->appendChild($ignore);
+            }
+
+            foreach ($skipped as $file) {
+                $ignored = $element('file');
+                $ignored->setAttribute('name', $file);
+                $ignore->appendChild($ignored);
+            }
+
+            return null;
+        };
+    }
+
+    /**
+     * The first child element of that name: the one Psalm reads.
+     */
+    private static function firstChild(\DOMElement $parent, string $name): ?\DOMElement
+    {
+        foreach ($parent->childNodes as $child) {
+            if ($child instanceof \DOMElement && $child->localName === $name) {
+                return $child;
+            }
+        }
+
+        return null;
     }
 
     /**

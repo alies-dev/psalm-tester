@@ -134,11 +134,33 @@ final readonly class Cli
             $sources[] = $suite->snapshot();
         }
 
-        $evidence = (new PolyfillProducer($psalm, $this->cwd))->produceAll($suites, $jobs ?? \max(1, ProcessRunner::cpuCount()));
+        // what Psalm runs on: the suites whose requirements could be answered, without their skipped fixtures
+        $skipped = [];
+        $analysed = [];
+        $leftOut = [];
+
+        foreach ($suites as $i => $suite) {
+            $skip = Requirements::evaluate($suite, $sources[$i], $psalm, $this->cwd);
+            $skipped[$i] = $skip;
+
+            if (!\is_string($skip)) {
+                $analysed[$i] = $suite;
+                $leftOut[] = \array_keys($skip['skipped']);
+            }
+        }
+
+        $produced = (new PolyfillProducer($psalm, $this->cwd))->produceAll(\array_values($analysed), $jobs ?? \max(1, ProcessRunner::cpuCount()), $leftOut);
+        $evidence = \array_combine(\array_keys($analysed), $produced);
         $runs = [];
 
         foreach ($suites as $i => $suite) {
-            $runs[] = ['result' => $verifier->verify($suite, $evidence[$i], $sources[$i], $this->drift($suite, $sources[$i])), 'display' => $displays[$i]];
+            $skip = $skipped[$i];
+            $runs[] = [
+                'result' => \is_string($skip)
+                    ? $verifier->verify($suite, new Evidence($skip), $sources[$i], $this->drift($suite, $sources[$i]))
+                    : $verifier->verify($suite, $evidence[$i], $sources[$i], $this->drift($suite, $sources[$i]), $skip['skipped'], $skip['control']),
+                'display' => $displays[$i],
+            ];
         }
 
         return new Report($verifier, $runs, $jsonCommand);

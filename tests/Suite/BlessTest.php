@@ -154,7 +154,7 @@ final class BlessTest extends SuiteTestCase
         self::assertSame($contents, \file_get_contents($fixture));
     }
 
-    public function testBlessRefusesAMarkerPlaceholderWithoutASingleCandidate(): void
+    public function testBlessRefusesAMarkerPlaceholderWithoutACandidate(): void
     {
         $contents = "<?php\n\n\$_ = example_answer(); // error: ?\n";
         $fixture = $this->exampleCopy(['fixtures/Bless.php' => $contents]) . '/fixtures/Bless.php';
@@ -162,8 +162,31 @@ final class BlessTest extends SuiteTestCase
         [$exitCode, , $err] = self::cli(['bless', $fixture]);
 
         self::assertSame(1, $exitCode);
-        self::assertStringContainsString('Bless.php:3: `// error: ?` needs exactly one candidate issue on its line, found 0', $err);
+        self::assertStringContainsString('Bless.php:3: `// error: ?` has no candidate issue on its line', $err);
         self::assertSame($contents, \file_get_contents($fixture));
+    }
+
+    public function testBlessKeepsAMessageThatIsZero(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => "<?php\n\n\$_ = example_zero(); // error: ?\n"]) . '/fixtures/Bless.php';
+
+        [$exitCode, $out, $err] = self::cli(['bless', $fixture]);
+
+        self::assertSame(0, $exitCode, $out . $err);
+        self::assertSame("<?php\n\n\$_ = example_zero(); // error: ExampleForbiddenCall \"0\"\n", \file_get_contents($fixture));
+    }
+
+    public function testBlessWritesAListForSeveralIssuesOnALine(): void
+    {
+        $fixture = $this->exampleCopy(['fixtures/Bless.php' => "<?php\n\n\$_ = [example_forbidden(), example_forbidden()]; // error: ?\n"]) . '/fixtures/Bless.php';
+
+        [$exitCode, $out, $err] = self::cli(['bless', $fixture]);
+
+        self::assertSame(0, $exitCode, $out . $err);
+        self::assertSame(
+            "<?php\n\n\$_ = [example_forbidden(), example_forbidden()]; // error: ExampleForbiddenCall \"example_forbidden() must not be called\", ExampleForbiddenCall \"example_forbidden() must not be called\"\n",
+            \file_get_contents($fixture),
+        );
     }
 
     public function testBlessRefusesWhileAnotherFixtureOfTheSuiteIsUnchecked(): void

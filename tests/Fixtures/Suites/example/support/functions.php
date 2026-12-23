@@ -15,6 +15,21 @@ function example_forbidden(): int
 }
 
 /** @psalm-pure */
+function example_zero(): int
+{
+    return 0;
+}
+
+/**
+ * @psalm-pure
+ * @psalm-taint-source input
+ */
+function example_input(): string
+{
+    return '';
+}
+
+/** @psalm-pure */
 function example_forbidden_lines(): int
 {
     return 0;

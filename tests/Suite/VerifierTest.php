@@ -6,6 +6,7 @@ namespace AliesDev\PsalmTester\Tests\Suite;
 
 use AliesDev\PsalmTester\Suite\Evidence;
 use AliesDev\PsalmTester\Suite\ReportedIssue;
+use AliesDev\PsalmTester\Suite\SourceIndex;
 use AliesDev\PsalmTester\Suite\Suite;
 use AliesDev\PsalmTester\Suite\Verdict;
 use AliesDev\PsalmTester\Suite\Verifier;
@@ -38,6 +39,58 @@ final class VerifierTest extends SuiteTestCase
 
         self::assertSame(Verdict::Fail, $result->verdict());
         self::assertSame('Unexpected error outside the suite\'s files: psalm.xml:1: ConfigIssue: Unknown attribute', $result->problems[0]['message']);
+    }
+
+    public function testASkippedFixtureThatWasAnalysedFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\nfoo(); // error: UndefinedFunction\n");
+        $file = $suite->fixtures[0];
+
+        $result = (new Verifier($suite->directory))->verify($suite, $this->evidence($suite, []), $suite->snapshot(), [], [$file => ['reason' => 'requires acme/missing, which is not installed', 'line' => 2]]);
+
+        self::assertSame(Verdict::Skipped, $result->files[$file]->verdict());
+        self::assertContains(
+            ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
+            $result->problems,
+        );
+    }
+
+    public function testAWholeSuiteKindOnASkippedFixtureOfAScopedRunFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\nfinal class A {}\n");
+        $skipped = $suite->fixtures[0];
+        \file_put_contents($suite->directory . '/fixtures/B.php', "<?php\nfoo(); // error: UndefinedFunction\n");
+        $suite = Suite::load($suite->directory);
+        $scoped = $suite->scoped($suite->fixtures);
+        $control = $suite->directory . '/fixtures/B.php';
+        // a scoped run leaves UnusedClass to the whole suite, but none may come from a skipped fixture
+        $evidence = new Evidence(null, [
+            new ReportedIssue($skipped, 3, 1, 'UnusedClass', 'Class A is never used', true),
+            new ReportedIssue($control, 2, 1, 'UndefinedFunction', 'Function foo does not exist', true),
+        ], '', ['Example\Plugin'], [$control => true]);
+
+        $result = (new Verifier($suite->directory))->verify($scoped, $evidence, $scoped->snapshot(), [], [$skipped => ['reason' => 'requires acme/missing, which is not installed', 'line' => 2]]);
+
+        self::assertContains(
+            ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
+            $result->problems,
+        );
+    }
+
+    public function testAnUnconfirmedCallInASkippedFixtureFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\n\\Psalm\\Testing\\assertType('int', 1);\n");
+        $file = $suite->fixtures[0];
+        $offset = SourceIndex::fromContents((string) \file_get_contents($file))->sites[0]['offset'];
+        // analysed in a recording pass whose witness was dropped: no completion, witness or issue
+        $evidence = new Evidence(null, [], '', ['Example\Plugin'], [], [], [], [$file => [$offset => true]]);
+
+        $result = (new Verifier($suite->directory))->verify($suite, $evidence, $suite->snapshot(), [], [$file => ['reason' => 'requires acme/missing, which is not installed', 'line' => 2]]);
+
+        self::assertContains(
+            ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
+            $result->problems,
+        );
     }
 
     public function testAScopedRunLeavesWholeSuiteKindsAndOtherFilesUnchecked(): void
@@ -77,7 +130,8 @@ final class VerifierTest extends SuiteTestCase
 
         $whole = (new Verifier($suite->directory))->verify($suite, $evidence($suite), $suite->snapshot(), []);
         $scoped = $suite->scoped([$file]);
-        $result = (new Verifier($suite->directory))->verify($scoped, $evidence($scoped), $scoped->snapshot(), []);
+        // B is the control the scoped run leaves out
+        $result = (new Verifier($suite->directory))->verify($scoped, $evidence($scoped), $scoped->snapshot(), [], [], true);
 
         self::assertContains(['verdict' => Verdict::Fail, 'message' => $policy], $whole->problems);
         self::assertContains('a policy about the whole project: ' . $policy, $result->notChecked);

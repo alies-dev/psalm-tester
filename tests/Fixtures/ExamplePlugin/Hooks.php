@@ -36,6 +36,8 @@ final class Hooks implements FunctionReturnTypeProviderInterface, AfterFunctionC
 
         $message = match ($event->getFunctionId()) {
             'example_forbidden' => 'example_forbidden() must not be called',
+            // a message that is "0", which is falsy in PHP
+            'example_zero' => '0',
             // a message over several lines, as Psalm reports an argument whose array offset is wrong; a
             // blank line and a trailing space are its bytes too
             'example_forbidden_lines' => "example_forbidden_lines() must not be called\n\n  not even once ",

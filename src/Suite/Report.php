@@ -55,7 +55,7 @@ final readonly class Report
     public function text(bool $verbose = false): string
     {
         $out = '';
-        $counts = ['pass' => 0, 'fail' => 0, 'unchecked' => 0];
+        $counts = ['pass' => 0, 'fail' => 0, 'unchecked' => 0, 'skipped' => 0];
         $scoped = false;
 
         foreach ($this->runs as $run) {
@@ -73,9 +73,10 @@ final readonly class Report
             if ($suite->scope !== null) {
                 $scoped = true;
                 $out .= \sprintf(
-                    "  Scoped run: Psalm analysed %d of the suite's %d fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n",
+                    "  Scoped run: %d of the suite's %d fixtures selected, %d analysed with support/; what needs the whole suite is not checked. Run the whole suite before pushing.\n",
                     \count($suite->fixtures),
                     $suite->scope['total'],
+                    self::analysed($result),
                 );
             }
 
@@ -115,7 +116,7 @@ final readonly class Report
                 }
 
                 if ($file->support ? $verdict === Verdict::Pass && $notes === [] : !self::displayed($file->file, $run['display'])) {
-                    if (!$file->support && $verdict !== Verdict::Pass) {
+                    if (!$file->support && ($verdict === Verdict::Fail || $verdict === Verdict::Unchecked)) {
                         ++$hidden[$verdict->value];
                     }
 
@@ -124,7 +125,7 @@ final readonly class Report
 
                 $out .= \sprintf("  %-9s  %s\n", \strtoupper($verdict->value), \substr($file->file, \strlen($suite->directory) + 1));
 
-                foreach ([...\array_diff($file->unchecked, [Verifier::NOTHING_PROVED]), ...$file->failures, ...$notes] as $reason) {
+                foreach ([...\array_diff($file->unchecked, [Verifier::NOTHING_PROVED]), ...$file->failures, ...($file->skipped === null ? [] : [$file->skipped]), ...$notes] as $reason) {
                     $out .= '             ' . $reason . "\n";
                 }
             }
@@ -184,10 +185,11 @@ final readonly class Report
         }
 
         return $out . \sprintf(
-            "Fixtures: %d passed, %d failed, %d unchecked%s. Exit code %d.\n",
+            "Fixtures: %d passed, %d failed, %d unchecked%s%s. Exit code %d.\n",
             $counts['pass'],
             $counts['fail'],
             $counts['unchecked'],
+            $counts['skipped'] === 0 ? '' : \sprintf(', %d skipped', $counts['skipped']),
             $scoped ? '; scoped run, the whole suite is not checked' : '',
             $this->exitCode(),
         );
@@ -207,7 +209,7 @@ final readonly class Report
                     'kind' => $file->support ? 'support' : 'fixture',
                     'verdict' => $file->verdict()->value,
                     'displayed' => $file->support || self::displayed($file->file, $run['display']),
-                    'reasons' => [...$file->unchecked, ...$file->failures],
+                    'reasons' => [...$file->unchecked, ...$file->failures, ...($file->skipped === null ? [] : [$file->skipped])],
                     'notes' => $file->notes,
                     'details' => \array_map(fn(array $detail): array => ['file' => $this->verifier->relative($file->file)] + $detail, $file->details),
                 ];
@@ -218,7 +220,7 @@ final readonly class Report
                 'psalm' => $result->evidence->psalmVersion,
                 'verdict' => $result->verdict()->value,
                 'exit' => $result->verdict()->exitCode(),
-                'scope' => $result->suite->scope === null ? null : ['fixtures' => \count($result->suite->fixtures), 'total' => $result->suite->scope['total']],
+                'scope' => $result->suite->scope === null ? null : ['fixtures' => \count($result->suite->fixtures), 'analysed' => self::analysed($result), 'total' => $result->suite->scope['total']],
                 'problems' => \array_map(static fn(array $problem): array => ['verdict' => $problem['verdict']->value, 'message' => $problem['message']], $result->problems),
                 'not_checked' => $result->notChecked,
                 'issues' => \array_map(fn(array $entry): array => [
@@ -291,6 +293,14 @@ final readonly class Report
             $parts[0] === 'vendor' && \count($parts) > 3 => \implode('/', \array_slice($parts, 0, 3)),
             default => $parts[0],
         };
+    }
+
+    /**
+     * The selected fixtures whose analysis completed.
+     */
+    private static function analysed(SuiteResult $result): int
+    {
+        return \count(\array_intersect_key($result->evidence->completed, \array_flip($result->suite->fixtures)));
     }
 
     /**

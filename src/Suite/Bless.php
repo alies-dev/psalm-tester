@@ -76,7 +76,9 @@ final readonly class Bless
             }
 
             foreach ($result->files as $file => $fileResult) {
-                if (isset($named[$file])) {
+                if (isset($named[$file]) && $fileResult->skipped !== null) {
+                    $problems[] = \sprintf('%s is skipped (%s): bless needs it analysed', $this->cli->relative($file), $fileResult->skipped);
+                } elseif (isset($named[$file])) {
                     $analysed[$file] = $fileResult->index->contents;
                     $edits[$file] = $this->edits($fileResult, $result->evidence->witnesses[$file] ?? [], $problems);
                 }
@@ -168,19 +170,29 @@ final readonly class Bless
                 continue;
             }
 
-            if (\count($candidates) !== 1) {
-                $problems[] = \sprintf('%s: `// error: ?` needs exactly one candidate issue on its line, found %d', $at($marker['line']), \count($candidates));
+            if ($candidates === []) {
+                $problems[] = \sprintf('%s: `// error: ?` has no candidate issue on its line', $at($marker['line']));
 
                 continue;
             }
 
-            $text = SourceIndex::markerText($candidates[0]->message);
-            $edits[$marker['offset']] = [\strlen($marker['comment']), \sprintf(
-                '%s error: %s%s',
-                \str_starts_with($marker['comment'], '#') ? '#' : '//',
-                $candidates[0]->type,
-                $text === '' ? '' : ' "' . $text . '"',
-            )];
+            // several issues on the line: one list, each item taking its own issue
+            $items = \array_map(static function (ReportedIssue $issue): array {
+                $text = SourceIndex::markerText($issue->message);
+
+                // "0" is a message too
+                return [$issue->type, $text === '' ? null : $text];
+            }, $candidates);
+            $comment = (\str_starts_with($marker['comment'], '#') ? '#' : '//') . ' error: ' . SourceIndex::markerList($items);
+            $read = \array_map(static fn(array $item): array => [$item['type'], $item['text']], SourceIndex::fromContents("<?php\n0; " . $comment . "\n")->markers);
+
+            if ($read !== $items) {
+                $problems[] = \sprintf('%s: the issues on this line have texts a marker cannot hold: %s', $at($marker['line']), $comment);
+
+                continue;
+            }
+
+            $edits[$marker['offset']] = [\strlen($marker['comment']), $comment];
         }
 
         return $edits;

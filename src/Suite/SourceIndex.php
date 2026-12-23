@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace AliesDev\PsalmTester\Suite;
 
+use Composer\Semver\VersionParser;
+
 /**
- * The expectations of one file, read from PHP tokens: `// error:` markers (comment tokens only)
+ * The expectations of one file, read from PHP tokens: `// error:` markers (comment tokens only;
+ * `// error: A, B "text"` lists several, each taking its own issue)
  * and the calls that name Psalm\Testing\assertType(), keyed by the byte offset of the call. Names
  * resolve like PHP resolves them: namespace, `use function` (aliases included) and `use` imports for
  * qualified names, so another namespace's assertType() is not a site.
@@ -13,7 +16,13 @@ namespace AliesDev\PsalmTester\Suite;
  * A trailing marker applies to its own line; a marker on a line of its own applies to the next
  * line of code, so stacked marker lines all apply to that line.
  *
+ * Directives, `// psalm-tester: requires vendor/package [constraint]` and
+ * `// psalm-tester: requires class|interface|trait|enum Name`, are `//` or `#` comment lines before
+ * the first statement (`declare(...);` may come first); anywhere else, or in a block comment, they
+ * are malformed.
+ *
  * @internal
+ * @psalm-type Requirement = array{line: int, kind: 'package'|'php'|'extension'|'class'|'interface'|'trait'|'enum', name: string, constraint: ?string}
  * @psalm-type Marker = array{line: int, type: string, text: ?string, offset: int, comment: string}
  * @psalm-type Site = array{offset: int, line: int, placeholder: ?int}
  * @psalm-type Malformed = array{line: int, comment: string, problem: string}
@@ -22,6 +31,8 @@ namespace AliesDev\PsalmTester\Suite;
 final readonly class SourceIndex
 {
     public const PLACEHOLDER = '?';
+    /** A Composer package name, vendor/package, as Composer validates it */
+    public const PACKAGE = '[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*';
     private const FUNCTION = 'psalm\\testing\\asserttype';
 
     /**
@@ -29,6 +40,7 @@ final readonly class SourceIndex
      * @param list<Site> $sites placeholder: offset of an `'?'` $expected argument
      * @param list<Malformed> $malformed
      * @param list<int> $strings lines naming Psalm\Testing\assertType in a string, a call Psalm may not analyse
+     * @param list<Requirement> $requirements
      */
     private function __construct(
         public string $contents,
@@ -36,6 +48,7 @@ final readonly class SourceIndex
         public array $sites,
         public array $malformed,
         public array $strings,
+        public array $requirements,
     ) {}
 
     public static function fromContents(string $contents): self
@@ -65,6 +78,11 @@ final readonly class SourceIndex
         $namespace = '';
         /** @var array{function: array<string, string>, class: array<string, string>} $imports lowercase alias => lowercase name */
         $imports = ['function' => [], 'class' => []];
+        $requirements = [];
+        $statements = false;
+        // 0: not in a declare, 1: in its header, 2: after its `)`
+        $declare = 0;
+        $parentheses = 0;
 
         foreach ($tokens as $i => $token) {
             $id = $token['id'];
@@ -88,18 +106,51 @@ final readonly class SourceIndex
                 $imports = self::imports($tokens, $i, $imports);
             }
 
+            if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*psalm-tester:(.*)$/s', $token['text'], $match) === 1) {
+                $requirement = $statements || $declare !== 0 ? 'a directive goes before the first statement (after `declare(...);` if there is one)' : self::parseRequirement(\trim($match[1]), $token['line']);
+
+                if (\is_string($requirement)) {
+                    $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => $requirement];
+                } else {
+                    $requirements[] = $requirement;
+                }
+            }
+
+            if (($id === \T_COMMENT || $id === \T_DOC_COMMENT) && \preg_match('/^\/\*\*?\s*psalm-tester:/', $token['text']) === 1) {
+                $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => 'a directive is a `//` or `#` comment line, not a block comment'];
+            }
+
+            // Only `declare(...);` keeps the directives' window open: the header ends at its matching `)`,
+            // and anything but `;` after it (a `{` or `:` block) starts the code.
+            if (\in_array($id, [\T_COMMENT, \T_DOC_COMMENT, \T_OPEN_TAG], true)) {
+                // neither code nor part of a declare
+            } elseif ($id === \T_DECLARE && !$statements && $declare === 0) {
+                $declare = 1;
+                $parentheses = 0;
+            } elseif ($declare === 1) {
+                $parentheses += $token['text'] === '(' ? 1 : ($token['text'] === ')' ? -1 : 0);
+                $declare = $token['text'] === ')' && $parentheses === 0 ? 2 : 1;
+            } elseif ($declare === 2) {
+                $declare = 0;
+                $statements = $token['text'] !== ';';
+            } else {
+                $statements = true;
+            }
+
             if ($id === \T_COMMENT && \preg_match('/^(?:\/\/|#(?!\[))\s*error:(.*)$/s', $token['text'], $match) === 1) {
-                $parsed = self::parseDirective(\trim($match[1]));
+                $parsed = self::parseMarker(\trim($match[1]));
 
                 if (\is_string($parsed)) {
                     $malformed[] = ['line' => $token['line'], 'comment' => $token['text'], 'problem' => $parsed];
                 } else {
-                    $marker = ['type' => $parsed['type'], 'text' => $parsed['text'], 'offset' => $token['offset'], 'comment' => $token['text']];
+                    foreach ($parsed as $item) {
+                        $marker = ['type' => $item['type'], 'text' => $item['text'], 'offset' => $token['offset'], 'comment' => $token['text']];
 
-                    if ($lastLine === $token['line']) {
-                        $markers[] = ['line' => $token['line']] + $marker;
-                    } else {
-                        $pending[] = [$token['line'], $marker];
+                        if ($lastLine === $token['line']) {
+                            $markers[] = ['line' => $token['line']] + $marker;
+                        } else {
+                            $pending[] = [$token['line'], $marker];
+                        }
                     }
                 }
 
@@ -135,7 +186,7 @@ final readonly class SourceIndex
             $malformed[] = ['line' => $line, 'comment' => $marker['comment'], 'problem' => 'no line of code follows this marker'];
         }
 
-        return new self($contents, $markers, $sites, $malformed, $strings);
+        return new self($contents, $markers, $sites, $malformed, $strings, $requirements);
     }
 
     public function hasExpectations(): bool
@@ -157,19 +208,86 @@ final readonly class SourceIndex
     }
 
     /**
-     * @return array{type: string, text: ?string}|string the parsed directive or what is wrong with it
+     * @return Requirement|string the requirement or what is wrong with the directive
      */
-    private static function parseDirective(string $directive): array|string
+    private static function parseRequirement(string $directive, int $line): array|string
     {
-        if ($directive === self::PLACEHOLDER) {
-            return ['type' => self::PLACEHOLDER, 'text' => null];
+        if (\preg_match('//u', $directive) !== 1) {
+            return 'a directive that is not valid UTF-8';
         }
 
-        if (\preg_match('/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+"(.+)")?$/', $directive, $match) !== 1) {
-            return 'expected `error: IssueType` or `error: IssueType "literal text"`';
+        if (\preg_match('/^requires\s+(class|interface|trait|enum)\s+\\\\?([A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\\\\[A-Za-z_\x80-\xff][\w\x80-\xff]*)*)$/', $directive, $match) === 1) {
+            /** @var 'class'|'interface'|'trait'|'enum' $kind */
+            $kind = $match[1];
+
+            return ['line' => $line, 'kind' => $kind, 'name' => $match[2], 'constraint' => null];
         }
 
-        return ['type' => $match[1], 'text' => ($match[2] ?? '') === '' ? null : $match[2]];
+        // the running PHP and its extensions, by Composer's platform names: php, ext-<name>
+        if (\preg_match('/^requires\s+(php|ext-([A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*))(?:\s+(.+))?$/', $directive, $platform) === 1) {
+            $kind = $platform[1] === 'php' ? 'php' : 'extension';
+            $constraint = isset($platform[3]) ? \trim($platform[3]) : null;
+
+            if ($kind === 'php' && $constraint === null) {
+                return 'expected `psalm-tester: requires php <constraint>`';
+            }
+        } elseif (\preg_match('~^requires\s+(' . self::PACKAGE . ')(?:\s+(.+))?$~', $directive, $match) === 1) {
+            $kind = 'package';
+            $constraint = isset($match[2]) ? \trim($match[2]) : null;
+        } else {
+            return 'expected `psalm-tester: requires vendor/package [constraint]`, `requires php <constraint>`, `requires ext-<name> [constraint]` or `requires class|interface|trait|enum Name`';
+        }
+
+
+        try {
+            $constraint === null || (new VersionParser())->parseConstraints($constraint);
+        } catch (\UnexpectedValueException $e) {
+            return 'not a Composer version constraint: ' . $e->getMessage();
+        }
+
+        return ['line' => $line, 'kind' => $kind, 'name' => $kind === 'package' ? $match[1] : ($kind === 'php' ? 'php' : $platform[2]), 'constraint' => $constraint];
+    }
+
+    /**
+     * The text of a marker for issues: `Type`, `Type "text"`, or a list of them separated by commas;
+     * a text ends at the quote that a comma or the end of the marker follows, so it may hold commas.
+     *
+     * @param list<array{string, ?string}> $items issue type, text
+     */
+    public static function markerList(array $items): string
+    {
+        return \implode(', ', \array_map(static fn(array $item): string => $item[0] . ($item[1] === null ? '' : ' "' . $item[1] . '"'), $items));
+    }
+
+    /**
+     * @return list<array{type: string, text: ?string}>|string the listed expectations or what is wrong
+     */
+    private static function parseMarker(string $marker): array|string
+    {
+        if ($marker === self::PLACEHOLDER) {
+            return [['type' => self::PLACEHOLDER, 'text' => null]];
+        }
+
+        $items = [];
+
+        if (\preg_match_all('/\G\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+"((?:(?!"\s*(?:,|$)).)+)")?\s*(,|$)/s', $marker, $matches, \PREG_SET_ORDER) === 0) {
+            return 'expected `error: IssueType`, `error: IssueType "literal text"` or a list of them separated by commas';
+        }
+
+        $length = 0;
+        $last = '';
+
+        foreach ($matches as $match) {
+            $items[] = ['type' => $match[1], 'text' => ($match[2] ?? '') === '' ? null : $match[2]];
+            $length += \strlen($match[0]);
+            $last = $match[3];
+        }
+
+        if ($length !== \strlen($marker) || $last === ',') {
+            return 'expected `error: IssueType`, `error: IssueType "literal text"` or a list of them separated by commas';
+        }
+
+        return $items;
     }
 
     /**

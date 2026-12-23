@@ -28,11 +28,21 @@ All notable changes to this project are documented here. The format follows
 - `migrate` resolves issues expected `on line %d` from a run of the original `.phpt` and converts
   `@psalm-check-type` tags into `assertType()` calls when the migrated suite gives them the same verdict.
 
+- Marker lists: `// error: TaintedHtml, TaintedTextWithQuotes "text"`, each listed type taking its own issue. `bless`
+  and `migrate` write them where a line has several expectations.
+- `// psalm-tester: requires vendor/package [constraint]`, `requires php <constraint>`, `requires ext-<name>
+  [constraint]` and `requires class Name` directives: a fixture whose requirement does not hold is skipped, not
+  analysed, and does not fail.
+- `migrate` turns `--taint-analysis` into a taint suite (`runTaintAnalysis="true"`), and the configs it writes set
+  `hideExternalErrors="true"` and suppress `ClassMustBeFinal`, as 0.4's file arguments did.
+- `migrate` turns `--SKIPIF--` scripts it can read (package, version and class tests, also in static helpers) into
+  `requires` directives, and places identical `on line %d` expectations together.
+
 ### Changed
 
-- `ext-dom`, `ext-libxml`, `ext-simplexml`, `ext-tokenizer` and `nikic/php-parser` (already required by Psalm) are now
-  required; `ext-pcntl` is suggested (an interrupted run removes its files). The `.phpt` API of 0.4 is unchanged.
-  Suites are not supported on Windows yet.
+- `ext-dom`, `ext-libxml`, `ext-simplexml`, `ext-tokenizer`, `composer/semver` and `nikic/php-parser` (the last two
+  already required by Psalm) are now required; `ext-pcntl` is suggested (an interrupted run removes its files). The
+  `.phpt` API of 0.4 is unchanged. Suites are not supported on Windows yet.
 
 ## [0.4.0] (2026-09-30)
 
