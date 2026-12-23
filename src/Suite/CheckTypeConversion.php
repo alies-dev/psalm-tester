@@ -201,7 +201,13 @@ final class CheckTypeConversion
             }
         }
 
-        [$function, $importAfter, $import] = self::import($statements, $code);
+        $firstCall = \PHP_INT_MAX;
+
+        foreach ($visitor->insertions as $offset => $insertion) {
+            $firstCall = \min($firstCall, $insertion['docblock'] ?? $offset);
+        }
+
+        [$function, $importAfter, $import] = self::import($statements, $code, $firstCall);
         // where code is: docblocks the conversion removes count as whitespace
         $masked = $code;
 
@@ -227,7 +233,10 @@ final class CheckTypeConversion
             $end = \strpos($masked, "\n", $offset);
             $rest = \trim(\substr($masked, $offset, $end === false ? null : $end - $offset));
 
-            if ($rest === '' || \str_starts_with($rest, '//') || (\str_starts_with($rest, '#') && !\str_starts_with($rest, '#['))) {
+            // a line comment ends at a closing tag, after which a new line may be no PHP at all
+            $comment = (\str_starts_with($rest, '//') || (\str_starts_with($rest, '#') && !\str_starts_with($rest, '#['))) && !\str_contains($rest, '?>');
+
+            if ($rest === '' || $comment) {
                 $line = $lineOf($offset - 1);
                 $after[$line] = [...$after[$line] ?? [], ...\array_map(static fn(string $call): string => $insertion['indent'] . $call, $calls)];
             } elseif ($insertion['docblock'] !== null) {
@@ -238,6 +247,10 @@ final class CheckTypeConversion
             }
         }
 
+        \ksort($visitor->claimed);
+        // the end of what the removals so far take: whitespace between two docblocks goes with one
+        $taken = 0;
+
         foreach ($visitor->claimed as $offset => $doc) {
             $length = \strlen($doc);
             $end = \strpos($code, "\n", $offset + $length);
@@ -246,10 +259,12 @@ final class CheckTypeConversion
 
             if (\trim($suffix) === '') {
                 // nothing follows on its line: the whitespace before it goes too
-                $start -= \strlen(\substr($code, 0, $offset)) - \strlen(\rtrim(\substr($code, 0, $offset), " \t"));
+                $start = \max($taken, $offset - (\strlen(\substr($code, 0, $offset)) - \strlen(\rtrim(\substr($code, 0, $offset), " \t"))));
             } else {
                 $length += \strspn($code, " \t", $offset + $length);
             }
+
+            $taken = $offset + $length;
 
             // the line breaks stay until the lines go below; calls inserted right there stay too, apart
             // from the code that follows
@@ -298,83 +313,106 @@ final class CheckTypeConversion
 
     /**
      * How the calls name assertType, and the import they need: the line it goes after and its lines.
+     * The import goes only right after the file's header (its declare, namespace and use statements,
+     * or its opening tag) when that ends its line and comes before every call; any other shape, a
+     * local assertType or an unqualified call that may mean another one, and the calls name the
+     * function in full.
      *
      * @param array<Node\Stmt> $statements
+     * @param int $firstCall the offset the first call goes at
      * @return array{string, ?int, list<string>}
      */
-    private static function import(array $statements, string $code): array
+    private static function import(array $statements, string $code, int $firstCall): array
     {
         $full = ['\\' . self::FUNCTION, null, []];
-        $finder = new NodeFinder();
-
-        foreach ($finder->findInstanceOf($statements, Node\Stmt\Function_::class) as $function) {
-            if ($function->name->toLowerString() === 'asserttype') {
-                return $full;
-            }
-        }
-
+        $clash = (new NodeFinder())->findFirst($statements, static fn(Node $node): bool => ($node instanceof Node\Stmt\Function_ && $node->name->toLowerString() === 'asserttype')
+            || ($node instanceof Node\Expr\FuncCall && $node->name instanceof Node\Name && $node->name->isUnqualified() && $node->name->toLowerString() === 'asserttype'));
         $namespaces = \array_values(\array_filter($statements, static fn(Node\Stmt $statement): bool => $statement instanceof Node\Stmt\Namespace_));
+        $namespace = $namespaces[0] ?? null;
 
-        if (\count($namespaces) > 1) {
+        if ($clash !== null || \count($namespaces) > 1 || $namespace?->getAttribute('kind') === Node\Stmt\Namespace_::KIND_BRACED) {
             return $full;
         }
 
-        $lastUse = null;
-
-        foreach ($namespaces === [] ? $statements : $namespaces[0]->stmts as $statement) {
-            if (!$statement instanceof Node\Stmt\Use_ && !$statement instanceof Node\Stmt\GroupUse) {
-                continue;
-            }
-
-            $lastUse = $statement;
-
-            foreach ($statement->uses as $use) {
-                if (($statement->type !== Node\Stmt\Use_::TYPE_UNKNOWN ? $statement->type : $use->type) !== Node\Stmt\Use_::TYPE_FUNCTION
-                    || $use->getAlias()->toLowerString() !== 'asserttype') {
-                    continue;
-                }
-
-                $name = $statement instanceof Node\Stmt\GroupUse ? Node\Name::concat($statement->prefix, $use->name) : $use->name;
-
-                // imported already, or another function by that name
-                return \strtolower((string) $name?->toString()) === \strtolower(self::FUNCTION) ? ['assertType', null, []] : $full;
-            }
-        }
-
-        $use = 'use function ' . self::FUNCTION . ';';
-
-        if ($lastUse !== null) {
-            return ['assertType', $lastUse->getEndLine(), [$use]];
-        }
-
         $tokens = \PhpToken::tokenize($code);
-        $first = $statements[0] ?? null;
-        $line = null;
+        $anchor = null;
+        // the opening tag, then `declare(...);` (outside a namespace), `namespace Name;`, `use ...;`
+        $openTag = $tokens[0] ?? null;
 
-        if ($namespaces !== []) {
-            // the line of `namespace Name;` or `namespace Name {`
+        if ($openTag?->id === \T_OPEN_TAG) {
+            $anchor = $openTag->pos + \strlen(\rtrim($openTag->text)) - 1;
+        }
+
+        $scope = $statements;
+
+        if ($namespace !== null) {
             foreach ($tokens as $token) {
-                if ($token->pos >= $namespaces[0]->getStartFilePos() && ($token->text === ';' || $token->text === '{')) {
-                    $line = $token->line;
+                if ($token->pos >= $namespace->getStartFilePos() && $token->text === ';') {
+                    $anchor = $token->pos;
 
                     break;
                 }
             }
-        } elseif ($first instanceof Node\Stmt\Declare_ && $first->stmts === null) {
-            $line = $first->getEndLine();
-        } elseif (($tokens[0] ?? null)?->id === \T_OPEN_TAG && \str_ends_with($tokens[0]->text, "\n")) {
-            $lines = \explode("\n", $code);
 
-            return ['assertType', 1, \trim($lines[1] ?? '') === '' ? [$use] : [$use, '']];
+            $scope = $namespace->stmts;
         }
 
-        if ($line === null) {
+        $header = true;
+        $imported = false;
+
+        foreach ($scope as $statement) {
+            $isUse = $statement instanceof Node\Stmt\Use_ || $statement instanceof Node\Stmt\GroupUse;
+            $header = $header && ($isUse || ($namespace === null && $statement instanceof Node\Stmt\Declare_ && $statement->stmts === null));
+
+            if ($isUse) {
+                foreach ($statement->uses as $use) {
+                    if (($statement->type !== Node\Stmt\Use_::TYPE_UNKNOWN ? $statement->type : $use->type) === Node\Stmt\Use_::TYPE_FUNCTION
+                        && $use->getAlias()->toLowerString() === 'asserttype') {
+                        $name = $statement instanceof Node\Stmt\GroupUse ? Node\Name::concat($statement->prefix, $use->name) : $use->name;
+
+                        // another function by that name
+                        if (\strtolower((string) $name?->toString()) !== \strtolower(self::FUNCTION)) {
+                            return $full;
+                        }
+
+                        $imported = true;
+                    }
+                }
+            }
+
+            if ($isUse && !$header) {
+                // a use statement after code: imports there may come after a call
+                return $full;
+            }
+
+            if ($header) {
+                $anchor = $statement->getEndFilePos();
+            }
+        }
+
+        if ($anchor === null || $anchor >= $firstCall) {
             return $full;
         }
 
-        $lines = \explode("\n", $code);
+        if ($imported) {
+            return ['assertType', null, []];
+        }
 
-        return ['assertType', $line, \trim($lines[$line] ?? '') === '' ? ['', $use] : ['', $use, '']];
+        $end = \strpos($code, "\n", $anchor + 1);
+        $lines = \explode("\n", $code);
+        $line = \substr_count($code, "\n", 0, $anchor) + 1;
+
+        // code after the header on its line, or a header that is the whole file
+        if ($end === false || \trim(\substr($code, $anchor + 1, $end - $anchor - 1)) !== '') {
+            return $full;
+        }
+
+        $use = 'use function ' . self::FUNCTION . ';';
+        $isUse = \preg_match('/^\s*use\b/i', $lines[$line - 1]) === 1;
+        $before = $isUse || $line === 1 && $anchor === ($openTag?->pos ?? -1) + \strlen(\rtrim((string) $openTag?->text)) - 1 ? [] : [''];
+        $after = $isUse || \trim($lines[$line] ?? '') === '' ? [] : [''];
+
+        return ['assertType', $line, [...$before, $use, ...$after]];
     }
 
     /**

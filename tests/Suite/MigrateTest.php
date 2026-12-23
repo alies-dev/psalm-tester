@@ -103,13 +103,14 @@ final class MigrateTest extends SuiteTestCase
         \mkdir($dir . '/phpt');
         \mkdir($dir . '/suite/support', 0777, true);
         \copy(self::EXAMPLE . '/support/functions.php', $dir . '/suite/support/functions.php');
-        \file_put_contents($dir . '/phpt/Lines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden_lines();\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden_lines() must not be called\n  not even once\nExampleForbiddenCall on line 4: example_forbidden() must not be called\n");
+        \file_put_contents($dir . '/phpt/Lines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden_lines();\n\$_ = example_forbidden();\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden_lines() must not be called\n\n  not even once \nExampleForbiddenCall on line 4: example_forbidden() must not be called\nExampleForbiddenCall on line 5: \n");
 
         [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Suites/example/psalm.xml', $dir . '/phpt', $dir . '/suite']);
 
         self::assertSame(0, $exitCode, $out);
         self::assertSame(
-            "<?php\n\$_ = example_forbidden_lines(); // error: ExampleForbiddenCall \"example_forbidden_lines() must not be called\"\n\$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n",
+            // an empty message, its separator kept, takes any issue of its type
+            "<?php\n\$_ = example_forbidden_lines(); // error: ExampleForbiddenCall \"example_forbidden_lines() must not be called\"\n\$_ = example_forbidden(); // error: ExampleForbiddenCall \"example_forbidden() must not be called\"\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
             \file_get_contents($dir . '/suite/fixtures/Lines.php'),
         );
 
@@ -122,7 +123,7 @@ final class MigrateTest extends SuiteTestCase
     {
         $dir = $this->scratchDir();
         \mkdir($dir . '/phpt');
-        \file_put_contents($dir . '/phpt/Lines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden_lines();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden_lines() must not be %s\n  not even once\n");
+        \file_put_contents($dir . '/phpt/Lines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden_lines();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden_lines() must not be %s\n\n  not even once \n");
 
         [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
 
@@ -132,6 +133,41 @@ final class MigrateTest extends SuiteTestCase
         [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
 
         self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testARawSectionOverSeveralLinesIsNoMarkerText(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        // --EXPECTF-- runs the way 0.4 did, with a config that knows the example functions
+        \file_put_contents($dir . '/phpt/Raw.phpt', "--FILE--\n<?php\n\$_ = example_forbidden_lines();\n--EXPECTF--\nExampleForbiddenCall on line 3: %r[a-z_]+\\(\\) must not be called\n\n  not%r even once \n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertSame("<?php\n\$_ = example_forbidden_lines(); // error: ExampleForbiddenCall \"even once\"\n", \file_get_contents($dir . '/suite/fixtures/Raw.php'));
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
+    public function testASchemaLocationPathIsEncodedAsAUri(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/config files');
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/config files/psalm.xml', \str_replace(
+            '../../../../vendor/vimeo/psalm/config.xsd',
+            'my%20schema.xsd?v=1',
+            (string) \file_get_contents(self::EXAMPLE . '/psalm.xml'),
+        ));
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/config files/psalm.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('xsi:schemaLocation="https://getpsalm.org/schema/config ../config%20files/my%20schema.xsd?v=1"', (string) \file_get_contents($dir . '/suite/psalm.xml'));
     }
 
     public function testTheSchemaLocationIsRebasedOntoTheSuite(): void

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AliesDev\PsalmTester\Tests\Suite;
 
 use AliesDev\PsalmTester\Suite\CheckTypeConversion;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class CheckTypeConversionTest extends TestCase
@@ -115,6 +116,66 @@ final class CheckTypeConversionTest extends TestCase
         [$code] = CheckTypeConversion::convert("<?php\nnamespace A;\n\nuse function Psalm\\Testing\\assertType as assertType;\n\n\$x = 1;\n/** @psalm-check-type-exact \$x = 1 */\n");
 
         self::assertSame("<?php\nnamespace A;\n\nuse function Psalm\\Testing\\assertType as assertType;\n\n\$x = 1;\nassertType('1', \$x);\n", $code);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function headersWithoutASafeImportLine(): iterable
+    {
+        yield 'code after the namespace on its line' => ["<?php namespace N; function f(): void {\n    \$x = 1;\n    /** @psalm-check-type-exact \$x = 1 */\n}\n"];
+
+        yield 'code after a use statement on its line' => ["<?php\nuse Foo; function f(): void {\n    \$x = 1;\n    /** @psalm-check-type-exact \$x = 1 */\n}\n"];
+
+        yield 'code after the declare on its line' => ["<?php\ndeclare(strict_types=1); function f(): void {\n    \$x = 1;\n    /** @psalm-check-type-exact \$x = 1 */\n}\n"];
+
+        yield 'code after the opening tag on its line' => ["<?php \$x = 1;\n/** @psalm-check-type-exact \$x = 1 */\n"];
+
+        yield 'a braced namespace' => ["<?php\nnamespace N {\n    \$x = 1;\n    /** @psalm-check-type-exact \$x = 1 */\n}\n"];
+
+        yield 'two namespaces' => ["<?php\nnamespace A;\n\$x = 1;\n/** @psalm-check-type-exact \$x = 1 */\n\$y = 2;\nnamespace B;\n"];
+
+        yield 'a use statement after code' => ["<?php\n\$x = 1;\n/** @psalm-check-type-exact \$x = 1 */\n\$y = 2;\nuse Acme\\Thing;\n"];
+
+        yield 'the Psalm import below a call' => ["<?php\n\$x = 1;\n/** @psalm-check-type-exact \$x = 1 */\n\$y = 2;\nuse function Psalm\\Testing\\assertType;\n"];
+
+        yield 'an unqualified assertType call, maybe of a helper defined elsewhere' => ["<?php\nnamespace App;\n\nassertType('1', 1);\n\$x = 1;\n/** @psalm-check-type-exact \$x = 1 */\n"];
+    }
+
+    #[DataProvider('headersWithoutASafeImportLine')]
+    public function testWithoutASafeImportLineTheCallsNameTheFunctionInFull(string $source): void
+    {
+        [$code] = CheckTypeConversion::convert($source);
+
+        // no import added; the call names the function in full
+        self::assertSame(\substr_count($source, 'use '), \substr_count($code, 'use '), $code);
+        self::assertStringContainsString("\\Psalm\\Testing\\assertType('1', \$x);", $code);
+    }
+
+    public function testACallBeforeALineCommentThatClosesPhp(): void
+    {
+        [$code] = CheckTypeConversion::convert("<?php\n/** @psalm-check-type-exact \$x = 42 */\n\$x = 42; // done ?>\n<p>html</p>\n");
+
+        self::assertSame("<?php\nuse function Psalm\\Testing\\assertType;\n\n\$x = 42; assertType('42', \$x); // done ?>\n<p>html</p>\n", $code);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function separators(): iterable
+    {
+        yield 'one space' => [' '];
+
+        yield 'two spaces' => ['  '];
+    }
+
+    #[DataProvider('separators')]
+    public function testTwoDocblocksOnOneLineKeepTheLineMapExact(string $separator): void
+    {
+        [$code, , $lines] = CheckTypeConversion::convert("<?php\n\n\$x = 1;\n/** @psalm-check-type-exact \$x = 1 */{$separator}/** @psalm-check-type \$x = int */\n\$y = 2;\n\$z = 3;\n");
+
+        self::assertSame("<?php\nuse function Psalm\\Testing\\assertType;\n\n\$x = 1;\n\$y = 2;\nassertType('1', \$x);\nassertType('int', \$x);\n\$z = 3;\n", $code);
+        self::assertSame([1 => 1, 2 => 3, 3 => 4, 5 => 5, 6 => 8, 7 => 9], $lines);
     }
 
     public function testALocalAssertTypeKeepsTheFullName(): void
