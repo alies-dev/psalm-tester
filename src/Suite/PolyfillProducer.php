@@ -343,8 +343,8 @@ final readonly class PolyfillProducer implements Producer
             $issues[] = new ReportedIssue($file, $line, $held['column'], $held['type'], $held['message'], $held['severity'] === 'error');
         }
 
-        $problems = $receipt['policy'];
-        $explained = $problems !== [];
+        $problems = [];
+        $explained = $receipt['policy'] !== [];
 
         foreach ($issues ?? [] as $issue) {
             $explained = $explained || $issue->isError;
@@ -356,7 +356,7 @@ final readonly class PolyfillProducer implements Producer
             $problems[] = "Psalm exited with code 2 without reporting an error.\n" . (\trim($stderr) === '' ? '(no stderr)' : \rtrim($stderr));
         }
 
-        return new Evidence($failure, $issues, $receipt['psalm'], $receipt['plugins'], $completed, $witnesses, $problems, $unconfirmed);
+        return new Evidence($failure, $issues, $receipt['psalm'], $receipt['plugins'], $completed, $witnesses, $problems, $unconfirmed, $receipt['policy']);
     }
 
     /**

@@ -66,6 +66,26 @@ final class VerifierTest extends SuiteTestCase
         self::assertSame(Verdict::Unchecked, $result->verdict());
     }
 
+    public function testAPolicyFailsTheWholeSuiteAndIsNotCheckedInAScopedRun(): void
+    {
+        $suite = $this->suite("<?php\n");
+        $file = $suite->fixtures[0];
+        \file_put_contents($suite->directory . '/fixtures/B.php', "<?php\nfoo(); // error: UndefinedFunction\n");
+        $suite = Suite::load($suite->directory);
+        $policy = 'Type coverage 66.66% is below the minimum of 80.00% (minTypeCoverage).';
+        $evidence = static fn(Suite $suite): Evidence => new Evidence(null, [new ReportedIssue($suite->directory . '/fixtures/B.php', 2, 1, 'UndefinedFunction', 'Function foo does not exist', true)], '', ['Example\Plugin'], \array_fill_keys($suite->fixtures, true), [], ["Psalm exited with code 2 without reporting an error.\n(no stderr)"], [], [$policy]);
+
+        $whole = (new Verifier($suite->directory))->verify($suite, $evidence($suite), $suite->snapshot(), []);
+        $scoped = $suite->scoped([$file]);
+        $result = (new Verifier($suite->directory))->verify($scoped, $evidence($scoped), $scoped->snapshot(), []);
+
+        self::assertContains(['verdict' => Verdict::Fail, 'message' => $policy], $whole->problems);
+        self::assertContains('a policy about the whole project: ' . $policy, $result->notChecked);
+        self::assertNotContains(['verdict' => Verdict::Fail, 'message' => $policy], $result->problems);
+        // an exit code no issue explains is about the run itself: it fails a scoped run too
+        self::assertSame([['verdict' => Verdict::Fail, 'message' => "Psalm exited with code 2 without reporting an error.\n(no stderr)"]], $result->problems);
+    }
+
     public function testConflictingWitnessesFail(): void
     {
         $suite = $this->suite("<?php\n\\Psalm\\Testing\\assertType('int', \$x);\n");

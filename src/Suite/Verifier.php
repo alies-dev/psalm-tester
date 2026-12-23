@@ -21,7 +21,7 @@ final readonly class Verifier
      * Issue kinds whose report depends on code outside the analysed files (unused code, a class
      * nothing extends): a scoped run neither passes nor fails them.
      */
-    private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|Param|ReturnValue)|ClassMustBeFinal)$/';
+    private const WHOLE_SUITE = '/^(?:(?:Possibly)?Unused(?:Class|Method|Property|Constructor|ReturnValue)|PossiblyUnusedParam|ClassMustBeFinal)$/';
 
     /**
      * @param string $root paths in messages are relative to it
@@ -54,6 +54,18 @@ final readonly class Verifier
             $problems[] = ['verdict' => Verdict::Fail, 'message' => $problem];
         }
 
+        $scoped = $suite->scope !== null;
+        $notChecked = [];
+
+        // a policy measures the whole project: a scoped run neither passes nor fails it
+        foreach ($evidence->policies as $policy) {
+            if ($scoped) {
+                $notChecked[] = 'a policy about the whole project: ' . $policy;
+            } else {
+                $problems[] = ['verdict' => Verdict::Fail, 'message' => $policy];
+            }
+        }
+
         foreach (\array_keys($evidence->witnesses) as $file) {
             if (!$failed && !$suite->contains($file)) {
                 $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('assertType() was analysed in %s, which is not a fixture or support file of this suite.', $this->relative($file))];
@@ -76,7 +88,6 @@ final readonly class Verifier
 
         $issuesByFile = [];
         $reportedTypes = [];
-        $scoped = $suite->scope !== null;
         /** @var array<string, int> $wholeSuite issues of kinds a scoped run cannot check, by type */
         $wholeSuite = [];
         /** @var list<ReportedIssue> $elsewhere issues a scoped run found outside its files */
@@ -124,11 +135,13 @@ final readonly class Verifier
             }
         }
 
+        if (!$positiveControl && $scoped) {
+            $positiveControl = self::controlOutsideScope($suite);
+        }
+
         if (!$positiveControl) {
             $problems[] = ['verdict' => Verdict::Unchecked, 'message' => 'No positive control: no fixture has an `// error:` marker or an assertType() call, so a rule that stopped running would still pass.'];
         }
-
-        $notChecked = [];
 
         if ($wholeSuite !== []) {
             \ksort($wholeSuite);
@@ -144,6 +157,21 @@ final readonly class Verifier
         }
 
         return new SuiteResult($suite, $evidence, $files, $problems, $notes, $notChecked);
+    }
+
+    /**
+     * Whether a fixture the scoped run left out has an expectation: the suite's positive control, read
+     * from the source alone.
+     */
+    private static function controlOutsideScope(Suite $suite): bool
+    {
+        foreach (Suite::load($suite->directory)->fixtures as $fixture) {
+            if (!\in_array($fixture, $suite->fixtures, true) && SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function relative(string $path): string

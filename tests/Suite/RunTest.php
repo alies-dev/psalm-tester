@@ -627,6 +627,27 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
     }
 
+    public function testAScopedNoIssuesFixturePassesWhenTheSuiteHasAControlElsewhere(): void
+    {
+        // like psalm-plugin-laravel's BuilderExpressionColumnTest: no marker, no assertType()
+        $suite = $this->exampleCopy(['fixtures/Plain.php' => "<?php\n\necho example_answer();\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Plain.php\n", $out);
+
+        // without a control anywhere in the suite it stays unchecked
+        foreach (['Answer.php', 'Forbidden.php', 'Nested/Scope.php'] as $fixture) {
+            \unlink($suite . '/fixtures/' . $fixture);
+        }
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Plain.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('No positive control', $out);
+    }
+
     public function testAScopedRunStillFailsClosedOnItsOwnFixture(): void
     {
         $suite = $this->exampleCopy(['fixtures/Dead.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nfunction dead(): void\n{\n    return;\n    assertType('int', 1);\n}\n"]);
