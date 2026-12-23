@@ -43,6 +43,26 @@ try {
             throw new RuntimeException('a requirement the probe cannot read');
         }
 
+        if ($kind === 'php') {
+            $answers[] = Composer\Semver\Semver::satisfies(PHP_VERSION, (string) $constraint) ? null : sprintf('requires php %s, running: %s', (string) $constraint, PHP_VERSION);
+
+            continue;
+        }
+
+        if ($kind === 'extension') {
+            $version = phpversion($name);
+
+            if (!extension_loaded($name)) {
+                $answers[] = sprintf('requires ext-%s%s, which is not loaded', $name, $constraint === null ? '' : ' ' . $constraint);
+            } elseif ($constraint !== null && ($version === false || !Composer\Semver\Semver::satisfies($version, $constraint))) {
+                $answers[] = sprintf('requires ext-%s %s, loaded: %s', $name, $constraint, $version === false ? 'no version' : $version);
+            } else {
+                $answers[] = null;
+            }
+
+            continue;
+        }
+
         if ($kind === 'package') {
             if (!Composer\InstalledVersions::isInstalled($name)) {
                 $answers[] = sprintf('requires %s%s, which is not installed', $name, $constraint === null ? '' : ' ' . $constraint);

@@ -22,7 +22,7 @@ use Composer\Semver\VersionParser;
  * are malformed.
  *
  * @internal
- * @psalm-type Requirement = array{line: int, kind: 'package'|'class'|'interface'|'trait'|'enum', name: string, constraint: ?string}
+ * @psalm-type Requirement = array{line: int, kind: 'package'|'php'|'extension'|'class'|'interface'|'trait'|'enum', name: string, constraint: ?string}
  * @psalm-type Marker = array{line: int, type: string, text: ?string, offset: int, comment: string}
  * @psalm-type Site = array{offset: int, line: int, placeholder: ?int}
  * @psalm-type Malformed = array{line: int, comment: string, problem: string}
@@ -221,11 +221,21 @@ final readonly class SourceIndex
             return ['line' => $line, 'kind' => $kind, 'name' => $match[2], 'constraint' => null];
         }
 
-        if (\preg_match('~^requires\s+([a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*)(?:\s+(.+))?$~', $directive, $match) !== 1) {
-            return 'expected `psalm-tester: requires vendor/package [constraint]` or `psalm-tester: requires class|interface|trait|enum Name`';
+        // the running PHP and its extensions, by Composer's platform names: php, ext-<name>
+        if (\preg_match('/^requires\s+(php|ext-([A-Za-z0-9_]+))(?:\s+(.+))?$/', $directive, $platform) === 1) {
+            $kind = $platform[1] === 'php' ? 'php' : 'extension';
+            $constraint = isset($platform[3]) ? \trim($platform[3]) : null;
+
+            if ($kind === 'php' && $constraint === null) {
+                return 'expected `psalm-tester: requires php <constraint>`';
+            }
+        } elseif (\preg_match('~^requires\s+([a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*)(?:\s+(.+))?$~', $directive, $match) === 1) {
+            $kind = 'package';
+            $constraint = isset($match[2]) ? \trim($match[2]) : null;
+        } else {
+            return 'expected `psalm-tester: requires vendor/package [constraint]`, `requires php <constraint>`, `requires ext-<name> [constraint]` or `requires class|interface|trait|enum Name`';
         }
 
-        $constraint = isset($match[2]) ? \trim($match[2]) : null;
 
         try {
             $constraint === null || (new VersionParser())->parseConstraints($constraint);
@@ -233,7 +243,7 @@ final readonly class SourceIndex
             return 'not a Composer version constraint: ' . $e->getMessage();
         }
 
-        return ['line' => $line, 'kind' => 'package', 'name' => $match[1], 'constraint' => $constraint];
+        return ['line' => $line, 'kind' => $kind, 'name' => $kind === 'package' ? $match[1] : ($kind === 'php' ? 'php' : $platform[2]), 'constraint' => $constraint];
     }
 
     /**

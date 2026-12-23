@@ -65,6 +65,18 @@ final class SourceIndexTest extends TestCase
         self::assertSame($accepted ? [] : ['a directive goes before the first statement (after `declare(...);` if there is one)'], \array_column($index->malformed, 'problem'));
     }
 
+    public function testPlatformRequirementsAreDirectivesToo(): void
+    {
+        $index = SourceIndex::fromContents("<?php\n// psalm-tester: requires php ^8.2\n// psalm-tester: requires ext-json\n# psalm-tester: requires ext-intl >=1.0\n// psalm-tester: requires php\n");
+
+        self::assertSame([
+            ['kind' => 'php', 'name' => 'php', 'constraint' => '^8.2'],
+            ['kind' => 'extension', 'name' => 'json', 'constraint' => null],
+            ['kind' => 'extension', 'name' => 'intl', 'constraint' => '>=1.0'],
+        ], \array_map(static fn(array $requirement): array => ['kind' => $requirement['kind'], 'name' => $requirement['name'], 'constraint' => $requirement['constraint']], $index->requirements));
+        self::assertSame(['expected `psalm-tester: requires php <constraint>`'], \array_column($index->malformed, 'problem'));
+    }
+
     public function testADirectiveThatIsNotUtf8IsMalformed(): void
     {
         $index = SourceIndex::fromContents("<?php\n// psalm-tester: requires class Acme\\\xC3\x28\n");

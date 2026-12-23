@@ -645,6 +645,22 @@ final class RunTest extends SuiteTestCase
         self::assertStringNotContainsString('fixtures/Forbidden.php', $out);
     }
 
+    public function testPhpAndExtensionRequirementsAreAnsweredByTheRunningPhp(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/OldPhp.php' => "<?php\n// psalm-tester: requires php <7.0\n\$_ = new Acme\\Missing();\n",
+            'fixtures/NoExt.php' => "<?php\n// psalm-tester: requires ext-psalm_tester_none\n\$_ = new Acme\\Missing();\n",
+            'fixtures/Json.php' => "<?php\n// psalm-tester: requires php >=8.2\n// psalm-tester: requires ext-json\n\$_ = example_forbidden(); // error: ExampleForbiddenCall\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString(\sprintf("  SKIPPED    fixtures/OldPhp.php\n             requires php <7.0, running: %s\n", \PHP_VERSION), $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/NoExt.php\n             requires ext-psalm_tester_none, which is not loaded\n", $out);
+        self::assertStringContainsString("  PASS       fixtures/Json.php\n", $out);
+    }
+
     public function testSkippedFixturesJoinTheIgnoreFilesPsalmReads(): void
     {
         $suite = $this->exampleCopy([

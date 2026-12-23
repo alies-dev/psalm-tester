@@ -301,14 +301,17 @@ acme_count('x');
   given, is a substring of the message and belongs to the type before it; it may hold commas. Each listed type takes
   one distinct issue of any severity. A plugin's
   issue types are accepted as written, so a misspelt one shows up as a marker nothing matched.
-- `// psalm-tester: requires vendor/package [constraint]` and `// psalm-tester: requires class|interface|trait|enum
-  Name` are directives: `//` or `#` comment lines of a fixture before its first statement (after
+- `// psalm-tester: requires vendor/package [constraint]`, `// psalm-tester: requires php <constraint>`,
+  `// psalm-tester: requires ext-<name> [constraint]` and `// psalm-tester: requires class|interface|trait|enum
+  Name` are directives (`// psalm-tester: requires php ^8.4` for a fixture that needs PHP 8.4 syntax, `//
+  psalm-tester: requires ext-redis` for one that needs the extension's classes): `//` or `#` comment lines of a fixture before its first statement (after
   `declare(strict_types=1);` if it has one). In a block comment, after a statement or in a `support/` file they
   fail. When one does not hold, the fixture is `SKIPPED` with the reason: it is not analysed (a copy of `psalm.xml`
   beside it ignores the file for that run; `psalm.xml` itself is never changed) and does not fail, though its
   malformed markers and placeholders still do. Requirements are answered for the Composer installation the
   analysing Psalm (`--psalm`) belongs to, in one child PHP process per suite that loads only its `vendor/autoload.php`:
-  Composer's `InstalledVersions` (with `composer/semver` for constraints) and `class_exists()`,
+  Composer's `InstalledVersions` (with `composer/semver` for constraints), `PHP_VERSION`, `extension_loaded()` and
+  `phpversion()` for extensions, and `class_exists()`,
   `interface_exists()`, `trait_exists()` and `enum_exists()` there, from the project's directory; never
   psalm-tester's own process. A suite with requirements is unchecked when the Psalm binary is not in a Composer
   `vendor/`, when the path as given and its real path lie in two different ones, or when the child gives no complete
