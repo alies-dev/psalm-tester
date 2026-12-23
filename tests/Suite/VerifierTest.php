@@ -55,6 +55,28 @@ final class VerifierTest extends SuiteTestCase
         );
     }
 
+    public function testAWholeSuiteKindOnASkippedFixtureOfAScopedRunFailsTheSuite(): void
+    {
+        $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\nfinal class A {}\n");
+        $skipped = $suite->fixtures[0];
+        \file_put_contents($suite->directory . '/fixtures/B.php', "<?php\nfoo(); // error: UndefinedFunction\n");
+        $suite = Suite::load($suite->directory);
+        $scoped = $suite->scoped($suite->fixtures);
+        $control = $suite->directory . '/fixtures/B.php';
+        // a scoped run leaves UnusedClass to the whole suite, but none may come from a skipped fixture
+        $evidence = new Evidence(null, [
+            new ReportedIssue($skipped, 3, 1, 'UnusedClass', 'Class A is never used', true),
+            new ReportedIssue($control, 2, 1, 'UndefinedFunction', 'Function foo does not exist', true),
+        ], '', ['Example\Plugin'], [$control => true]);
+
+        $result = (new Verifier($suite->directory))->verify($scoped, $evidence, $scoped->snapshot(), [], [$skipped => 'requires acme/missing, which is not installed']);
+
+        self::assertContains(
+            ['verdict' => Verdict::Fail, 'message' => 'fixtures/A.php is skipped (requires acme/missing, which is not installed), yet Psalm analysed it.'],
+            $result->problems,
+        );
+    }
+
     public function testAnUnconfirmedCallInASkippedFixtureFailsTheSuite(): void
     {
         $suite = $this->suite("<?php\n// psalm-tester: requires acme/missing\n\\Psalm\\Testing\\assertType('int', 1);\n");

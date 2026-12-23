@@ -72,9 +72,10 @@ final readonly class Report
             if ($suite->scope !== null) {
                 $scoped = true;
                 $out .= \sprintf(
-                    "  Scoped run: Psalm analysed %d of the suite's %d fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n",
+                    "  Scoped run: %d of the suite's %d fixtures selected, %d analysed with support/; what needs the whole suite is not checked. Run the whole suite before pushing.\n",
                     \count($suite->fixtures),
                     $suite->scope['total'],
+                    self::analysed($result),
                 );
             }
 
@@ -179,7 +180,7 @@ final readonly class Report
                 'psalm' => $result->evidence->psalmVersion,
                 'verdict' => $result->verdict()->value,
                 'exit' => $result->verdict()->exitCode(),
-                'scope' => $result->suite->scope === null ? null : ['fixtures' => \count($result->suite->fixtures), 'total' => $result->suite->scope['total']],
+                'scope' => $result->suite->scope === null ? null : ['fixtures' => \count($result->suite->fixtures), 'analysed' => self::analysed($result), 'total' => $result->suite->scope['total']],
                 'problems' => \array_map(static fn(array $problem): array => ['verdict' => $problem['verdict']->value, 'message' => $problem['message']], $result->problems),
                 'not_checked' => $result->notChecked,
                 'issues' => \array_map(fn(array $entry): array => [
@@ -252,6 +253,14 @@ final readonly class Report
             $parts[0] === 'vendor' && \count($parts) > 3 => \implode('/', \array_slice($parts, 0, 3)),
             default => $parts[0],
         };
+    }
+
+    /**
+     * The selected fixtures whose analysis completed.
+     */
+    private static function analysed(SuiteResult $result): int
+    {
+        return \count(\array_intersect_key($result->evidence->completed, \array_flip($result->suite->fixtures)));
     }
 
     /**

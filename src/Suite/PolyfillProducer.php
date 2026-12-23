@@ -49,8 +49,8 @@ final readonly class PolyfillProducer implements Producer
     /**
      * One Psalm process per suite, up to $jobs at a time. The polyfill is loaded as a `<pluginClass>`
      * through a copy of psalm.xml (ConfigCopy), autoloaded like any plugin; the suite's psalm.xml is
-     * never changed; so are a suite's skipped fixtures left out. From before a copy of psalm.xml exists
-     * until every one is gone again, an interrupt (SIGINT, SIGTERM, with ext-pcntl) kills each running Psalm
+     * never changed. The copy also leaves out a suite's skipped fixtures. From before a copy of psalm.xml
+     * exists until every one is gone again, an interrupt (SIGINT, SIGTERM, with ext-pcntl) kills each running Psalm
      * with the processes it started, removes this run's files and ends psalm-tester with the usual
      * status, 128 + the signal.
      *
@@ -115,7 +115,7 @@ final readonly class PolyfillProducer implements Producer
     private function start(Suite $suite, int $key, array &$live, array $skipped): array|Evidence
     {
         if ($skipped !== [] && \count($skipped) === \count($suite->fixtures)) {
-            return new Evidence('Every fixture of the suite is skipped, so nothing was analysed.');
+            return new Evidence($suite->scope === null ? 'Every fixture of the suite is skipped, so nothing was analysed.' : 'Every selected fixture is skipped, so nothing was analysed.');
         }
 
         $path = ConfigCopy::pathBeside($suite->config);
@@ -246,15 +246,7 @@ final readonly class PolyfillProducer implements Producer
     private static function scopeTo(Suite $suite, array $skipped): \Closure
     {
         return static function (\DOMElement $root, \Closure $element) use ($suite, $skipped): ?string {
-            $projectFiles = null;
-
-            foreach ($root->childNodes as $child) {
-                if ($child instanceof \DOMElement && $child->localName === 'projectFiles') {
-                    $projectFiles = $child;
-
-                    break;
-                }
-            }
+            $projectFiles = self::firstChild($root, 'projectFiles');
 
             if ($projectFiles === null) {
                 return 'psalm.xml has no <projectFiles>, so the run cannot be scoped to the selected fixtures: run the whole suite.';
@@ -484,27 +476,14 @@ final readonly class PolyfillProducer implements Producer
     private static function ignoring(array $skipped): \Closure
     {
         return static function (\DOMElement $root, \Closure $element) use ($skipped): ?string {
-            $projectFiles = null;
-
-            foreach ($root->childNodes as $child) {
-                if ($child instanceof \DOMElement && $child->localName === 'projectFiles') {
-                    $projectFiles = $child;
-
-                    break;
-                }
-            }
+            $projectFiles = self::firstChild($root, 'projectFiles');
 
             if ($projectFiles === null) {
                 return 'psalm.xml has no <projectFiles>, so the skipped fixtures cannot be left out.';
             }
 
-            $ignore = null;
-
-            foreach ($projectFiles->childNodes as $child) {
-                if ($child instanceof \DOMElement && $child->localName === 'ignoreFiles') {
-                    $ignore = $child;
-                }
-            }
+            // Psalm reads the first <ignoreFiles>
+            $ignore = self::firstChild($projectFiles, 'ignoreFiles');
 
             if ($ignore === null) {
                 $ignore = $element('ignoreFiles');
@@ -519,6 +498,20 @@ final readonly class PolyfillProducer implements Producer
 
             return null;
         };
+    }
+
+    /**
+     * The first child element of that name: the one Psalm reads.
+     */
+    private static function firstChild(\DOMElement $parent, string $name): ?\DOMElement
+    {
+        foreach ($parent->childNodes as $child) {
+            if ($child instanceof \DOMElement && $child->localName === $name) {
+                return $child;
+            }
+        }
+
+        return null;
     }
 
     /**

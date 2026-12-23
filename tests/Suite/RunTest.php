@@ -645,6 +645,33 @@ final class RunTest extends SuiteTestCase
         self::assertStringNotContainsString('fixtures/Forbidden.php', $out);
     }
 
+    public function testSkippedFixturesJoinTheIgnoreFilesPsalmReads(): void
+    {
+        $suite = $this->exampleCopy([
+            'psalm.xml' => self::config('<directory name="fixtures"/><directory name="support"/><ignoreFiles><file name="extra/One.php"/></ignoreFiles><ignoreFiles><file name="extra/Two.php"/></ignoreFiles>'),
+            'extra/One.php' => "<?php\n",
+            'extra/Two.php' => "<?php\n",
+            'fixtures/Missing.php' => "<?php\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  SKIPPED    fixtures/Missing.php\n", $out);
+    }
+
+    public function testASelectionOfSkippedFixturesSaysSo(): void
+    {
+        $suite = $this->exampleCopy(['fixtures/Missing.php' => "<?php\n// psalm-tester: requires acme/not-installed\n\$_ = new Acme\\Missing();\n"]);
+
+        [$exitCode, $out] = self::cli(['run', $suite . '/fixtures/Missing.php']);
+
+        self::assertSame(255, $exitCode, $out);
+        self::assertStringContainsString('Every selected fixture is skipped, so nothing was analysed.', $out);
+        self::assertStringContainsString("1 of the suite's 4 fixtures selected, 0 analysed", $out);
+        self::assertStringNotContainsString('No positive control', $out);
+    }
+
     public function testAFixtureWhoseRequirementDoesNotHoldIsSkippedAndNotAnalysed(): void
     {
         $suite = $this->exampleCopy([
@@ -848,7 +875,7 @@ final class RunTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         /** @var array{suites: list<array{scope: array{fixtures: int, total: int}, files: list<array{file: string, verdict: string}>}>} $report */
         $report = \json_decode($out, true, flags: \JSON_THROW_ON_ERROR);
-        self::assertSame(['fixtures' => 1, 'total' => 5], $report['suites'][0]['scope']);
+        self::assertSame(['fixtures' => 1, 'analysed' => 1, 'total' => 5], $report['suites'][0]['scope']);
         self::assertSame(
             [[\basename($suite) . '/fixtures/Answer.php', 'pass'], [\basename($suite) . '/support/functions.php', 'pass']],
             \array_map(static fn(array $file): array => [\substr($file['file'], \strlen(\dirname($suite)) + 1), $file['verdict']], $report['suites'][0]['files']),
@@ -856,7 +883,7 @@ final class RunTest extends SuiteTestCase
 
         [, $text] = self::cli(['run', $suite . '/fixtures/Answer.php']);
 
-        self::assertStringContainsString("  Scoped run: Psalm analysed 1 of the suite's 5 fixtures and support/, so what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
+        self::assertStringContainsString("  Scoped run: 1 of the suite's 5 fixtures selected, 1 analysed with support/; what needs the whole suite is not checked. Run the whole suite before pushing.\n", $text);
         self::assertStringContainsString('Fixtures: 1 passed, 0 failed, 0 unchecked; scoped run, the whole suite is not checked. Exit code 0.', $text);
     }
 

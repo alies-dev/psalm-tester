@@ -460,7 +460,7 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
 
 - `issues` holds every issue Psalm reported, with `match`: `marker` (a marker took it), `unexpected` (in a fixture
   or support file, no marker took it), `outside` (outside the suite's files) or `not_checked` (left to the whole
-  suite by a scoped run). `scope` is `{"fixtures": N, "total": M}` for a scoped run.
+  suite by a scoped run). `scope` is `{"fixtures": selected, "analysed": completed, "total": M}` for a scoped run.
 - `details` gives each reason with its `kind`, `line` (or `null`) and the prose `message`, plus fields of its kind:
   `assert_type` (`verdict`, `expected`, `actual`), `assert_type_conflict` (`actual`, a list), `missing_issue` (`type`,
   `text`), `unexpected_issue` and `unexpected_info` (`column`, `type`, `issue_message`), `malformed_marker`
