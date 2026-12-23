@@ -116,6 +116,22 @@ final class MigrateTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
     }
 
+    public function testAnIssueOnAnyLineWhoseMessageSpansLinesTakesItsIssueFromTheRun(): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/phpt/Lines.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n\$_ = example_forbidden_lines();\n--EXPECTF--\nExampleForbiddenCall on line %d: example_forbidden() must not be called\nExampleForbiddenCall on line %d: example_forbidden_lines() must not be %s\n  not even once\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=tests/Fixtures/Migrate/migrate.xml', $dir . '/phpt', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("\$_ = example_forbidden_lines(); // error: ExampleForbiddenCall \"example_forbidden_lines() must not be\"\n", (string) \file_get_contents($dir . '/suite/fixtures/Lines.php'));
+
+        [$exitCode, $out] = self::cli(['run', $dir . '/suite']);
+
+        self::assertSame(0, $exitCode, $out);
+    }
+
     public function testTheSchemaLocationIsRebasedOntoTheSuite(): void
     {
         $dir = $this->scratchDir();
