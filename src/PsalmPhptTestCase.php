@@ -46,7 +46,8 @@ abstract class PsalmPhptTestCase extends TestCase
         self::$state[static::class] = ['results' => [], 'errors' => []];
         $relPaths = self::selectedRelPaths();
 
-        // Unknown selection (e.g. a test run in a separate process): each test prepares itself,
+        // Unknown selection (e.g. a test run in a separate process; since PHPUnit 13.5 a class whose
+        // tests all run in separate processes calls this only there): each test prepares itself,
         // silently.
         self::prepare($relPaths ?? [], $relPaths !== null);
     }
@@ -142,7 +143,7 @@ abstract class PsalmPhptTestCase extends TestCase
      * The data set names of the testPhpt() tests PHPUnit is about to run, or null if unknown.
      *
      * PHPUnit exposes no public API for this, so this reads the class-level TestSuite that invokes
-     * setUpBeforeClass() (TestSuite::invokeMethodsBeforeFirstTest() in PHPUnit 11.0 through 13.3):
+     * setUpBeforeClass() (TestSuite::invokeMethodsBeforeFirstTest() in PHPUnit 11.0 through 13.5):
      * iterating a TestSuite applies the injected --filter/--exclude-filter/--group/test-id filters,
      * and its tests are not yet consumed at that point. If no such suite is on the stack, tests are
      * still correct, just analyzed one Psalm run per test. The internal methods called here
