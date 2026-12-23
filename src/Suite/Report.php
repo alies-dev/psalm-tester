@@ -8,8 +8,9 @@ namespace AliesDev\PsalmTester\Suite;
  * Renders suite results as text or JSON. With --whole-suite, narrowing to some fixtures changes only
  * which fixture lines are printed; suite problems, support files and the exit code cover the whole
  * suite. A scoped run covers its fixtures and support/, and lists what it leaves to the whole suite.
- * The text sums up issues outside the suite's files per issue type and place, so it fits a screen;
- * the JSON lists every issue.
+ * The text sums up issues outside the suite's files per issue type and place, so it fits a screen,
+ * and infos that do not affect the verdict in one line per suite unless verbose; the JSON lists every
+ * issue.
  *
  * @internal
  */
@@ -51,7 +52,7 @@ final readonly class Report
         return $verdict->exitCode();
     }
 
-    public function text(): string
+    public function text(bool $verbose = false): string
     {
         $out = '';
         $counts = ['pass' => 0, 'fail' => 0, 'unchecked' => 0];
@@ -79,6 +80,12 @@ final readonly class Report
             }
 
             $unproved = 0;
+            /** @var array<string, int> $infos infos that do not affect the verdict, by type, when not listed */
+            $infos = [];
+
+            foreach ($verbose ? [] : $result->notes as $note) {
+                $infos[$note->type] = ($infos[$note->type] ?? 0) + 1;
+            }
 
             foreach ($result->files as $file) {
                 $verdict = $file->verdict();
@@ -94,7 +101,20 @@ final readonly class Report
                     continue;
                 }
 
-                if ($file->support ? $verdict === Verdict::Pass && $file->notes === [] : !self::displayed($file->file, $run['display'])) {
+                $notes = $verbose ? $file->notes : [];
+
+                if ($file->support || self::displayed($file->file, $run['display'])) {
+                    foreach ($verbose ? [] : $file->details as $detail) {
+                        /** @var mixed $type */
+                        $type = $detail['kind'] === 'unexpected_info' ? $detail['type'] ?? null : null;
+
+                        if (\is_string($type)) {
+                            $infos[$type] = ($infos[$type] ?? 0) + 1;
+                        }
+                    }
+                }
+
+                if ($file->support ? $verdict === Verdict::Pass && $notes === [] : !self::displayed($file->file, $run['display'])) {
                     if (!$file->support && $verdict !== Verdict::Pass) {
                         ++$hidden[$verdict->value];
                     }
@@ -104,7 +124,7 @@ final readonly class Report
 
                 $out .= \sprintf("  %-9s  %s\n", \strtoupper($verdict->value), \substr($file->file, \strlen($suite->directory) + 1));
 
-                foreach ([...\array_diff($file->unchecked, [Verifier::NOTHING_PROVED]), ...$file->failures, ...$file->notes] as $reason) {
+                foreach ([...\array_diff($file->unchecked, [Verifier::NOTHING_PROVED]), ...$file->failures, ...$notes] as $reason) {
                     $out .= '             ' . $reason . "\n";
                 }
             }
@@ -130,9 +150,27 @@ final readonly class Report
             }
 
             $out .= $this->outside($outside, '  FAIL       suite: ', 'error');
-            $out .= $this->outside($result->notes, '  note       ', 'info');
+            $out .= $this->outside($verbose ? $result->notes : [], '  note       ', 'info');
 
-            if (\count($outside) + \count($result->notes) > 1) {
+            if ($infos !== []) {
+                // the most frequent first, then by name (arsort keeps the order of equal counts)
+                \ksort($infos);
+                \arsort($infos);
+                $types = [];
+
+                foreach ($infos as $type => $count) {
+                    $types[] = $type . ' ' . $count;
+                }
+
+                $out .= \sprintf(
+                    "  note       %d %s that do not affect the verdict (%s); --verbose lists them.\n",
+                    \array_sum($infos),
+                    \array_sum($infos) === 1 ? 'info' : 'infos',
+                    \implode(', ', $types),
+                );
+            }
+
+            if (\count($outside) + ($verbose ? \count($result->notes) : 0) > 1) {
                 $out .= $this->jsonCommand === null
                     ? "             Every issue with its message: run psalm-tester run with the same suites and --format=json\n"
                     : '             Every issue with its message: ' . $this->jsonCommand . "\n";

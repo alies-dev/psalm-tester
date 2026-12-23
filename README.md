@@ -346,7 +346,9 @@ vendor/bin/psalm-tester migrate --config=tests/Psalm/psalm.xml tests/Psalm/phpt 
   machine. Failures read `path:line: ...`, relative to the working
   directory, under the fixture they belong to. Errors in files Psalm analysed that are not the suite's (a project
   class in `vendor/`, say) fail the suite and are summed up in one line per issue type and place (a Composer package
-  `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. `--psalm=PATH`
+  `vendor/<vendor>/<package>` or a top-level directory), at most ten lines and a count of the rest. Infos that do not
+  affect the verdict are counted in one line per suite, by issue type; `--verbose` (`-v`) lists each under its file,
+  and the JSON always does. `--psalm=PATH`
   picks the Psalm binary (default: `vendor/bin/psalm`), `--format=json` prints the verdict and reasons of every
   fixture and every issue, with its message. A path that selects no fixture is a usage error. The suite's files are read before Psalm starts and checked again after it ends: a file
   edited, added or removed meanwhile leaves the suite unchecked.
