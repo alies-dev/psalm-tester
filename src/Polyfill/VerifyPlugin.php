@@ -7,7 +7,6 @@ namespace AliesDev\PsalmTester\Polyfill;
 use Psalm\CodeLocation;
 use Psalm\Codebase;
 use Psalm\Config;
-use Psalm\Internal\Analyzer\FileAnalyzer;
 use Psalm\Internal\Analyzer\IssueData;
 use Psalm\Internal\Type\Comparator\UnionTypeComparator;
 use Psalm\Internal\Type\TypeExpander;
@@ -180,8 +179,9 @@ final class VerifyPlugin implements
         $file = $source->getFilePath();
 
         // An included file is analysed again inside its includer; only a project file analysed on its
-        // own proves that file.
-        if ((!$source instanceof FileAnalyzer || $source->getParentFilePaths() === []) && $event->getCodebase()->config->isInProjectDirs($file)) {
+        // own proves that file. getRequireNesting() counts the includers on Psalm 6, 7 and master
+        // (where FileAnalyzer::getParentFilePaths() is gone).
+        if ($source->getRequireNesting() === 0 && $event->getCodebase()->config->isInProjectDirs($file)) {
             self::$completed[$file] = true;
         }
 

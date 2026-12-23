@@ -322,6 +322,19 @@ final class RunTest extends SuiteTestCase
         self::assertStringContainsString("  PASS       fixtures/Render.php\n", $out);
     }
 
+    public function testAFixtureIncludedByAnotherIsCheckedOnItsOwn(): void
+    {
+        $suite = $this->exampleCopy([
+            'fixtures/Answer.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('42', example_answer());\nrequire_once __DIR__ . '/Included.php';\n",
+            'fixtures/Included.php' => "<?php\n\nuse function Psalm\\Testing\\assertType;\n\nassertType('42', example_answer());\n",
+        ]);
+
+        [$exitCode, $out] = self::cli(['run', $suite]);
+
+        self::assertStringContainsString("  PASS       fixtures/Included.php\n", $out);
+        self::assertSame(0, $exitCode, $out);
+    }
+
     public function testTheWorstExitCodeOfSeveralSuitesWins(): void
     {
         $passing = $this->exampleCopy();
