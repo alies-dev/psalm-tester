@@ -78,6 +78,32 @@ final class MigrateTest extends SuiteTestCase
         yield '0' => ['0'];
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function newDestinations(): iterable
+    {
+        yield './suite' => ['new/./suite'];
+
+        yield 'a/../suite' => ['new/a/../suite'];
+    }
+
+    #[DataProvider('newDestinations')]
+    public function testPathsRebaseOntoADestinationThatDoesNotExistYet(string $destination): void
+    {
+        $dir = $this->scratchDir();
+        \mkdir($dir . '/config');
+        \mkdir($dir . '/phpt');
+        \file_put_contents($dir . '/config/answer.phpstub', "<?php\n");
+        \file_put_contents($dir . '/config/psalm.xml', \str_replace('</plugins>', '</plugins><stubs><file name="answer.phpstub"/></stubs>', (string) \file_get_contents(self::EXAMPLE . '/psalm.xml')));
+        \file_put_contents($dir . '/phpt/A.phpt', "--FILE--\n<?php\n\$_ = example_forbidden();\n--EXPECT--\nExampleForbiddenCall on line 3: example_forbidden() must not be called\n");
+
+        [$exitCode, $out] = self::cli(['migrate', '--config=' . $dir . '/config/psalm.xml', $dir . '/phpt', $dir . '/' . $destination]);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString('<file name="../../config/answer.phpstub"/>', (string) \file_get_contents($dir . '/new/suite/psalm.xml'));
+    }
+
     #[DataProvider('resolveFromCurrentDirectory')]
     public function testPathsOfAConfigResolvedFromTheCurrentDirectoryResolveFromTheSuite(string $value): void
     {

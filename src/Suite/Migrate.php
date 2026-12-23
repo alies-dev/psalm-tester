@@ -435,10 +435,8 @@ final readonly class Migrate
             return $path;
         }
 
-        $target = \realpath($from . '/' . $path);
-        $base = \realpath($to);
-        $target = \explode('/', \rtrim($target === false ? $from . '/' . $path : $target, '/'));
-        $base = \explode('/', $base === false ? $to : $base);
+        $target = \explode('/', \rtrim(self::canonical($from . '/' . $path), '/'));
+        $base = \explode('/', \rtrim(self::canonical($to), '/'));
         $common = 0;
 
         while (isset($target[$common], $base[$common]) && $target[$common] === $base[$common]) {
@@ -446,6 +444,38 @@ final readonly class Migrate
         }
 
         return \str_repeat('../', \count($base) - $common) . \implode('/', \array_slice($target, $common));
+    }
+
+    /**
+     * The real path of $path, also when it does not exist yet: the real path of its nearest existing
+     * ancestor (symlinks resolved), with the rest of the path appended, `.` and `..` resolved.
+     */
+    private static function canonical(string $path): string
+    {
+        $tail = [];
+
+        while (($real = \realpath($path)) === false) {
+            $parent = \dirname($path);
+
+            if ($parent === $path) {
+                return $path;
+            }
+
+            \array_unshift($tail, \basename($path));
+            $path = $parent;
+        }
+
+        $segments = \explode('/', \rtrim($real, '/'));
+
+        foreach ($tail as $segment) {
+            if ($segment === '..') {
+                \count($segments) > 1 && \array_pop($segments);
+            } elseif ($segment !== '.' && $segment !== '') {
+                $segments[] = $segment;
+            }
+        }
+
+        return \implode('/', $segments);
     }
 
     /**
