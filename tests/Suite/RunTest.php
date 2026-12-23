@@ -443,7 +443,12 @@ final class RunTest extends SuiteTestCase
         // the worker sleeps a minute: waiting for it would take that long
         self::assertLessThan(20, \microtime(true) - $interrupted);
         self::assertSame([], \glob($suite . '/.psalm-tester-*.xml'));
-        self::assertSame('', \trim((string) \shell_exec('ps -o pid= -p ' . $worker)), 'the worker outlived the run');
+        // a killed worker can stay listed until it is reaped (a zombie, Z) for a moment
+        for ($wait = 0; $wait < 50 && !\in_array(\trim((string) \shell_exec('ps -o stat= -p ' . $worker)), ['', 'Z'], true); ++$wait) {
+            \usleep(100_000);
+        }
+
+        self::assertContains(\trim((string) \shell_exec('ps -o stat= -p ' . $worker)), ['', 'Z'], 'the worker outlived the run');
     }
 
     public function testAConfigErrorIsShownAtItsLineOfPsalmXml(): void
