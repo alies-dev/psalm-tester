@@ -154,8 +154,15 @@ final readonly class Cli
         }
 
         foreach ($paths as $path) {
-            $suite = Suite::containing($this->absolute($path));
-            $real = (string) \realpath($this->absolute($path));
+            $absolute = $this->absolute($path);
+
+            // a suite's psalm.xml selects the suite it is in, also when it links to a config elsewhere
+            if (\basename($absolute) === 'psalm.xml' && \is_dir(\dirname($absolute) . '/fixtures')) {
+                $absolute = \dirname($absolute);
+            }
+
+            $suite = Suite::containing($absolute);
+            $real = (string) \realpath($absolute);
             $selected = \array_filter($suite->fixtures, static fn(string $fixture): bool => $fixture === $real || \str_starts_with($fixture, $real . '/'));
 
             if ($real !== $suite->directory && $real !== $suite->config && $selected === []) {

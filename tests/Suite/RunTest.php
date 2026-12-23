@@ -404,6 +404,12 @@ final class RunTest extends SuiteTestCase
         self::assertSame(0, $exitCode, $out);
         self::assertStringContainsString("  PASS       fixtures/Shared.php\n", $out);
         self::assertSame([], \glob($dir . '/config/.psalm-tester-*.xml'));
+
+        // the suite's psalm.xml selects that suite, not the directory the link points to
+        [$exitCode, $out] = self::cli(['run', $suite . '/psalm.xml']);
+
+        self::assertSame(0, $exitCode, $out);
+        self::assertStringContainsString("  PASS       fixtures/Shared.php\n", $out);
     }
 
     public function testWhatPsalmSaysAboutTheConfigPointsAtPsalmXml(): void
