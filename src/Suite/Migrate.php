@@ -809,8 +809,9 @@ final readonly class Migrate
     {
         $suite = Suite::load($dir);
         $sources = $suite->snapshot();
-        $skipped = Requirements::skipped($suite, $sources, $psalm, $this->cwd);
-        $evidence = \is_string($skipped) ? new Evidence($skipped) : (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1, [\array_keys($skipped)])[0];
+        $answer = Requirements::evaluate($suite, $sources, $psalm, $this->cwd);
+        $skipped = \is_string($answer) ? [] : $answer['skipped'];
+        $evidence = \is_string($answer) ? new Evidence($answer) : (new PolyfillProducer($psalm, $this->cwd))->produceAll([$suite], 1, [\array_keys($skipped)])[0];
         // the same check as run: a run is about the bytes it read, so no verdict comes from a changed suite
         $drift = (new Cli($this->cwd, $this->out, $this->out))->drift($suite, $sources);
 
@@ -818,7 +819,7 @@ final readonly class Migrate
             throw new \RuntimeException(\implode('; ', $drift) . ' while Psalm analysed the suite');
         }
 
-        return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], \is_string($skipped) ? [] : $skipped);
+        return (new Verifier($this->cwd))->verify($suite, $evidence, $sources, [], $skipped);
     }
 
     /**

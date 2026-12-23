@@ -13,6 +13,7 @@ namespace AliesDev\PsalmTester\Suite;
  *
  * @internal
  * @psalm-import-type Requirement from SourceIndex
+ * @psalm-type Skip = array{reason: string, line: int}
  */
 final class Requirements
 {
@@ -28,43 +29,65 @@ final class Requirements
     ) {}
 
     /**
-     * The fixtures of a suite whose requirements do not hold, with the first one that does not; or,
-     * when fixtures have requirements and nothing can answer them, why. A scoped suite's fixtures left
-     * out are answered too, in the same process: only one whose requirements hold is a positive control.
+     * The fixtures of a suite whose requirements do not hold, with the first one that does not, and
+     * whether a fixture a scoped run leaves out is a positive control: it has an expectation and its
+     * requirements hold, both read from one revision before the run. Or, when requirements cannot be
+     * answered, why. One process answers them all.
      *
      * @param array<string, string> $sources real path => contents, as the run reads them
-     * @return array<string, string>|string real path => reason, or why nothing can be answered
+     * @return array{skipped: array<string, Skip>, control: bool}|string
      */
-    public static function skipped(Suite $suite, array $sources, string $psalm, string $cwd): array|string
+    public static function evaluate(Suite $suite, array $sources, string $psalm, string $cwd): array|string
     {
         $byFixture = [];
 
-        foreach ([...$suite->fixtures, ...$suite->scope['others'] ?? []] as $fixture) {
-            $requirements = SourceIndex::fromContents($sources[$fixture] ?? (string) @\file_get_contents($fixture))->requirements;
+        foreach ($suite->fixtures as $fixture) {
+            $requirements = SourceIndex::fromContents($sources[$fixture] ?? '')->requirements;
 
             if ($requirements !== []) {
                 $byFixture[$fixture] = $requirements;
             }
         }
 
-        if ($byFixture === []) {
-            return [];
+        $candidates = [];
+
+        foreach ($suite->scope['others'] ?? [] as $fixture) {
+            $index = SourceIndex::fromContents((string) @\file_get_contents($fixture));
+
+            if ($index->hasExpectations()) {
+                $candidates[$fixture] = $index->requirements;
+            }
+        }
+
+        // a candidate without requirements is a control whatever the project has
+        $control = \in_array([], $candidates, true);
+
+        if ($byFixture === [] && ($control || $candidates === [])) {
+            return ['skipped' => [], 'control' => $control];
         }
 
         try {
             $self = new self(ProjectRuntime::ofPsalm($psalm), $cwd);
-            $self->ask(\array_merge(...\array_values($byFixture)));
+            $self->ask(\array_merge(...\array_values($byFixture), ...($control ? [] : \array_values($candidates))));
             $skipped = [];
 
             foreach ($byFixture as $fixture => $requirements) {
-                $reason = $self->unmet($requirements);
+                $unmet = $self->firstUnmet($requirements);
 
-                if ($reason !== null) {
-                    $skipped[$fixture] = $reason;
+                if ($unmet !== null) {
+                    $skipped[$fixture] = $unmet;
                 }
             }
 
-            return $skipped;
+            foreach ($control ? [] : $candidates as $requirements) {
+                if ($self->firstUnmet($requirements) === null) {
+                    $control = true;
+
+                    break;
+                }
+            }
+
+            return ['skipped' => $skipped, 'control' => $control];
         } catch (\RuntimeException $e) {
             return $e->getMessage();
         }
@@ -77,13 +100,23 @@ final class Requirements
      */
     public function unmet(array $requirements): ?string
     {
+        return $this->firstUnmet($requirements)['reason'] ?? null;
+    }
+
+    /**
+     * @param list<Requirement> $requirements
+     * @return ?Skip the first unmet requirement: why, and the line of its directive
+     * @throws \RuntimeException when the child process gives no answer
+     */
+    private function firstUnmet(array $requirements): ?array
+    {
         $this->ask($requirements);
 
         foreach ($requirements as $requirement) {
             $reason = $this->answers[self::key($requirement)] ?? null;
 
             if ($reason !== null) {
-                return $reason;
+                return ['reason' => $reason, 'line' => $requirement['line']];
             }
         }
 

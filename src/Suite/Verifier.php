@@ -15,6 +15,7 @@ use AliesDev\PsalmTester\Polyfill\VerifyPlugin;
  * @psalm-import-type Site from SourceIndex
  * @psalm-import-type Witness from Evidence
  * @psalm-import-type Detail from FileResult
+ * @psalm-import-type Skip from Requirements
  */
 final readonly class Verifier
 {
@@ -39,9 +40,10 @@ final readonly class Verifier
     /**
      * @param array<string, string> $sources the bytes of the suite's files taken before the run
      * @param list<string> $drift how the suite changed while Psalm analysed it
-     * @param array<string, string> $skipped fixtures left out of the run, with the reason
+     * @param array<string, Skip> $skipped fixtures left out of the run, with the reason
+     * @param bool $controlElsewhere a fixture a scoped run leaves out is a positive control (see Requirements::evaluate())
      */
-    public function verify(Suite $suite, Evidence $evidence, array $sources, array $drift, array $skipped = []): SuiteResult
+    public function verify(Suite $suite, Evidence $evidence, array $sources, array $drift, array $skipped = [], bool $controlElsewhere = false): SuiteResult
     {
         $problems = [];
         $notes = [];
@@ -130,12 +132,12 @@ final readonly class Verifier
             if (isset($skipped[$file])) {
                 $details = [];
                 $failures = $this->sourceFailures($file, $index, true, $details);
-                $details[] = ['kind' => 'skipped', 'line' => self::requirementLine($index, $skipped[$file]), 'message' => $skipped[$file]];
-                $files[$file] = new FileResult($file, false, $index, [], $failures, [], [], [], $skipped[$file], $details);
+                $details[] = ['kind' => 'skipped', 'line' => $skipped[$file]['line'], 'message' => $skipped[$file]['reason']];
+                $files[$file] = new FileResult($file, false, $index, [], $failures, [], [], [], $skipped[$file]['reason'], $details);
 
                 // fail closed: a fixture left out must leave no trace in the run
                 if (isset($evidence->completed[$file]) || isset($evidence->witnesses[$file]) || isset($evidence->unconfirmed[$file]) || isset($reportedFiles[$file])) {
-                    $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('%s is skipped (%s), yet Psalm analysed it.', $this->relative($file), $skipped[$file])];
+                    $problems[] = ['verdict' => Verdict::Fail, 'message' => \sprintf('%s is skipped (%s), yet Psalm analysed it.', $this->relative($file), $skipped[$file]['reason'])];
                 }
 
                 continue;
@@ -160,7 +162,7 @@ final readonly class Verifier
         }
 
         if (!$positiveControl && $scoped) {
-            $positiveControl = self::controlOutsideScope($suite, $skipped);
+            $positiveControl = $controlElsewhere;
         }
 
         // with every fixture skipped nothing ran, which the evidence says already; a suite without
@@ -190,8 +192,9 @@ final readonly class Verifier
             }
 
             $classified[] = ['issue' => $issue, 'match' => match (true) {
-                $scoped && \preg_match(self::WHOLE_SUITE, $issue->type) === 1 => 'not_checked',
+                // the suite fails for an issue on a skipped fixture, whatever its kind
                 isset($skipped[$issue->file]) => 'unexpected',
+                $scoped && \preg_match(self::WHOLE_SUITE, $issue->type) === 1 => 'not_checked',
                 isset($files[$issue->file]) => \in_array($issue, $files[$issue->file]->unmatched, true) ? 'unexpected' : 'marker',
                 $scoped => 'not_checked',
                 default => 'outside',
@@ -199,24 +202,6 @@ final readonly class Verifier
         }
 
         return new SuiteResult($suite, $evidence, $files, $problems, $notes, $notChecked, $classified);
-    }
-
-    /**
-     * Whether a fixture the scoped run left out has an expectation and its requirements hold: the
-     * suite's positive control, read from the source alone.
-     *
-     * @param array<string, string> $skipped the fixtures whose requirements do not hold, those left out included
-     */
-    private static function controlOutsideScope(Suite $suite, array $skipped): bool
-    {
-        // the fixtures known before the run: the suite may be gone by now, which the drift reports
-        foreach ($suite->scope['others'] ?? [] as $fixture) {
-            if (!isset($skipped[$fixture]) && SourceIndex::fromContents((string) @\file_get_contents($fixture))->hasExpectations()) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -254,26 +239,6 @@ final readonly class Verifier
         }
 
         return $failures;
-    }
-
-    /**
-     * The line of the directive a skip reason ("requires <what>, ...") is about, or null.
-     */
-    private static function requirementLine(SourceIndex $index, string $reason): ?int
-    {
-        foreach ($index->requirements as $requirement) {
-            $what = match ($requirement['kind']) {
-                'package', 'php' => $requirement['name'],
-                'extension' => 'ext-' . $requirement['name'],
-                default => $requirement['kind'] . ' ' . $requirement['name'],
-            };
-
-            if (\preg_match('/^requires ' . \preg_quote($what, '/') . '[ ,]/', $reason) === 1) {
-                return $requirement['line'];
-            }
-        }
-
-        return null;
     }
 
     public function relative(string $path): string

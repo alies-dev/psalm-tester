@@ -137,12 +137,12 @@ final readonly class Cli
         $leftOut = [];
 
         foreach ($suites as $i => $suite) {
-            $skip = Requirements::skipped($suite, $sources[$i], $psalm, $this->cwd);
+            $skip = Requirements::evaluate($suite, $sources[$i], $psalm, $this->cwd);
             $skipped[$i] = $skip;
 
             if (!\is_string($skip)) {
                 $analysed[$i] = $suite;
-                $leftOut[] = \array_keys(\array_intersect_key($skip, \array_flip($suite->fixtures)));
+                $leftOut[] = \array_keys($skip['skipped']);
             }
         }
 
@@ -153,7 +153,9 @@ final readonly class Cli
         foreach ($suites as $i => $suite) {
             $skip = $skipped[$i];
             $runs[] = [
-                'result' => $verifier->verify($suite, \is_string($skip) ? new Evidence($skip) : $evidence[$i], $sources[$i], $this->drift($suite, $sources[$i]), \is_string($skip) ? [] : $skip),
+                'result' => \is_string($skip)
+                    ? $verifier->verify($suite, new Evidence($skip), $sources[$i], $this->drift($suite, $sources[$i]))
+                    : $verifier->verify($suite, $evidence[$i], $sources[$i], $this->drift($suite, $sources[$i]), $skip['skipped'], $skip['control']),
                 'display' => $displays[$i],
             ];
         }
