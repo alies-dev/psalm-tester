@@ -1,0 +1,103 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// Runs the project's real Psalm after or before tampering with what psalm-tester relies on, per TAMPER:
+//   no-polyfill   drops the polyfill's <pluginClass> from the config copy, so no receipt is written
+//   unloadable    names a polyfill entry point Psalm cannot autoload, as a project without this psalm-tester
+//   restart       acts like Psalm restarting itself: ignores SIGINT and waits for a worker it starts, which
+//                 adds its pid as a line to WORKER_PID and sleeps a minute, long enough to be interrupted
+//   nonce         changes PSALM_TESTER_NONCE, so the receipt belongs to another invocation
+//   schema        the receipt claims another schema version
+//   no-witnesses  the receipt lacks its witnesses
+//   bad-offset    a witness is keyed by a negative offset
+//   held          the receipt reports a held back ExampleForbiddenCall on line 7 of fixtures/Answer.php,
+//                 as Psalm versions with issue groups do for a repeated occurrence
+//   edit-after    rewrites assertType('42' as assertType('43' (same offsets) once Psalm is done
+//   exit2         turns a clean exit into exit code 2 with only a stderr reason, as minTypeCoverage does
+//   severity      reports every error with the severity "ERROR"
+//   vanish        moves the suite's fixtures/ away once Psalm is done
+//   crash         crashes as Psalm 7 does: writes crash-*.txt to its cache directory and prints its path
+
+$args = \array_slice($argv, 1);
+$env = \getenv();
+$tamper = (string) \getenv('TAMPER');
+
+if ($tamper === 'no-polyfill') {
+    $config = (string) ($args[(int) \array_search('-c', $args, true) + 1] ?? '');
+    \file_put_contents($config, (string) \preg_replace('#<pluginClass class="AliesDev\\\\PsalmTester\\\\Polyfill\\\\EntryPoint"/>#', '', (string) \file_get_contents($config)));
+} elseif ($tamper === 'unloadable') {
+    $config = (string) ($args[(int) \array_search('-c', $args, true) + 1] ?? '');
+    \file_put_contents($config, \str_replace('Polyfill\\EntryPoint"', 'Polyfill\\EntryPointElsewhere"', (string) \file_get_contents($config)));
+} elseif ($tamper === 'restart') {
+    if (\function_exists('pcntl_signal')) {
+        \pcntl_signal(\SIGINT, \SIG_IGN);
+    }
+
+    $worker = \proc_open([\PHP_BINARY, '-r', 'file_put_contents((string) getenv("WORKER_PID"), getmypid() . "\\n", FILE_APPEND | LOCK_EX); sleep(60);'], [], $pipes);
+    exit(\is_resource($worker) ? \proc_close($worker) : 1);
+} elseif ($tamper === 'crash') {
+    $directory = \getenv('XDG_CACHE_HOME') . '/psalm';
+    @\mkdir($directory, 0777, true);
+    $report = $directory . '/crash-20991231-235959-' . \getmypid() . '.txt';
+    \file_put_contents($report, "Psalm crashed\n");
+    \fwrite(\STDERR, "Psalm crashed.\nFull report: " . $report . "\n");
+    exit(1);
+} elseif ($tamper === 'nonce') {
+    $env['PSALM_TESTER_NONCE'] = 'another-invocation';
+}
+
+$output = \tmpfile();
+$process = \proc_open([\PHP_BINARY, \dirname(__DIR__, 2) . '/vendor/bin/psalm', ...$args], [0 => \STDIN, 1 => $tamper === 'severity' && $output !== false ? $output : \STDOUT, 2 => \STDERR], $pipes, null, $env);
+$exitCode = \is_resource($process) ? \proc_close($process) : 1;
+
+if ($tamper === 'severity' && $output !== false) {
+    \rewind($output);
+    echo \str_replace('"severity":"error"', '"severity":"ERROR"', (string) \stream_get_contents($output));
+}
+$receiptPath = (string) \getenv('PSALM_TESTER_RECEIPT');
+/** @var array<string, mixed> $receipt */
+$receipt = \is_file($receiptPath) ? \json_decode((string) \file_get_contents($receiptPath), true) : [];
+/** @var list<string> $completed */
+$completed = $receipt['completed'] ?? [];
+
+switch ($tamper) {
+    case 'schema':
+        $receipt['schema'] = 99;
+        break;
+    case 'no-witnesses':
+        unset($receipt['witnesses']);
+        break;
+    case 'bad-offset':
+        $receipt['witnesses'] = [$completed[0] => ['-1' => [['expected' => 'int', 'actual' => 'int', 'verdict' => 'same', 'reason' => null, 'bless' => null, 'line' => 1]]]];
+        break;
+    case 'held':
+        foreach ($completed as $file) {
+            if (\str_ends_with($file, '/fixtures/Answer.php')) {
+                $receipt['held'][] = ['file' => $file, 'line' => 7, 'column' => 1, 'type' => 'ExampleForbiddenCall', 'message' => 'example_forbidden() must not be called', 'severity' => 'error'];
+            }
+        }
+        break;
+    case 'edit-after':
+        foreach ($completed as $file) {
+            \file_put_contents($file, \str_replace("assertType('42'", "assertType('43'", (string) \file_get_contents($file)));
+        }
+        break;
+    case 'vanish':
+        $suite = \dirname((string) ($args[(int) \array_search('-c', $args, true) + 1] ?? ''));
+        \rename($suite . '/fixtures', $suite . '/fixtures-gone');
+        break;
+    case 'exit2':
+        if ($exitCode === 0) {
+            \fwrite(\STDERR, "Type coverage 1.00% is below the minimum of 90.00%\n");
+            $exitCode = 2;
+        }
+        break;
+}
+
+if (\in_array($tamper, ['schema', 'no-witnesses', 'bad-offset', 'held'], true)) {
+    \file_put_contents($receiptPath, \json_encode($receipt));
+}
+
+exit($exitCode);

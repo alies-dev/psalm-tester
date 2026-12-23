@@ -27,6 +27,7 @@
 
     <projectFiles>
         <directory name="src"/>
+        <file name="bin/psalm-tester"/>
         <ignoreFiles>
             <directory name="var"/>
             <directory name="vendor"/>
@@ -42,6 +43,7 @@
         <MissingPureAnnotation errorLevel="suppress"/>
         <MissingImmutableAnnotation errorLevel="suppress"/>
         <MissingAbstractPureAnnotation errorLevel="suppress"/>
+        <MissingInterfaceImmutableAnnotation errorLevel="suppress"/>
     </issueHandlers>
 
     <forbiddenFunctions>

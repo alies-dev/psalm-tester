@@ -8,9 +8,12 @@ use ShipMonk\ComposerDependencyAnalyser\Config\ErrorType;
 // command: composer dependency-analyser
 
 $config = (new Configuration())
-    // vimeo/psalm is required so this library can find and run ITS psalm binary via
-    // InstalledVersions::getInstallPath(); it is never imported as a PHP class.
-    ->ignoreErrorsOnPackage('vimeo/psalm', [ErrorType::UNUSED_DEPENDENCY]);
+    // Psalm knows it only through the polyfill plugin: a declaration would change the issues
+    // Psalm reports for the fixtures (purity checks of the call).
+    ->ignoreUnknownFunctions(['Psalm\\Testing\\assertType'])
+    // Optional (suggested): with it an interrupted suite run removes its copy of psalm.xml; the code
+    // checks function_exists() and the test that interrupts a run requires the extension.
+    ->ignoreErrorsOnExtensionAndPaths('ext-pcntl', [__DIR__ . '/src/Suite/PolyfillProducer.php', __DIR__ . '/tests/Suite/RunTest.php'], [ErrorType::SHADOW_DEPENDENCY]);
 
 // #[\Override] (PHP 8.3+) is only read via reflection, so the missing class is harmless on PHP
 // 8.2; ignoring it unconditionally would itself become an unused-ignore error once run on PHP

@@ -1,0 +1,3 @@
+<?php
+
+function resolved_answer(): int {}
